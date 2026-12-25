@@ -1,28 +1,70 @@
 import { useEffect, useRef, useState } from "react";
 import gsap from "gsap";
+import Peer, { type DataConnection } from "peerjs";
 import { GAME_NAME, GAME_TAGLINE } from "./config";
 import { TILES, SETS, tileRC } from "./game/board";
 import {
-  type GameState, type Settings, type TradeOffer, DEFAULT_SETTINGS, BOT_NAMES,
+  type GameState, type TradeOffer, BOT_NAMES, STARTING_CASH,
   createGame, clone, cur, ownedBy, rentOf, buildCost, canBuild, build, sellHouse,
-  mortgage, unmortgage, mortgageValue, unmortgageCost, buy, resolveLanding,
-  declineBuy, placeBid, closeAuction, executeTrade, bailOut, declareBankrupt,
-  nextTurn, log,
+  buy, resolveLanding, declineBuy, executeTrade, bailOut, declareBankrupt, nextTurn, log,
 } from "./game/engine";
-import { botWantsBuy, botAuctionCap, botDevelop, botRaiseCash, botAcceptsTrade, botBailout } from "./game/bots";
+import { botWantsBuy, botDevelop, botSellHouses, botAcceptsTrade, botBailout } from "./game/bots";
+import {
+  type RoomState, type Snapshot, type ClientAction, type ClientMessage, type HostMessage,
+  makeRoomCode, peerIdForCode, normalizeCode, createRoom, joinRoom, setConnected,
+  connectedHumans, canStart, startSeats, backToWaiting, authorizeAction,
+} from "./net/room";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const reducedMotion = () =>
+  typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const flagBg = (set: keyof typeof SETS) => {
   const s = SETS[set];
   const stops = s.flag.map((c, k) => `${c} ${k * 100 / s.flag.length}% ${(k + 1) * 100 / s.flag.length}%`).join(",");
   return `linear-gradient(${s.vertical ? "90deg" : "180deg"},${stops})`;
 };
 const PIPS: Record<number, number[]> = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
+const CHAT_PHRASES = ["يلا بينا", "حظك حلو", "هفلّسك", "استنى عليا", "لعبة حلوة"];
 
-function Die({ n, id }: { n: number; id: string }) {
-  return <div className="die" id={id}>{Array.from({ length: 9 }, (_, k) =>
-    <div key={k} className={`pip ${PIPS[n].includes(k) ? "on" : ""}`} />)}</div>;
+function storeGet(k: string) { try { return localStorage.getItem(k) ?? ""; } catch { return ""; } }
+function storeSet(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
+function myClientKey() {
+  let k = storeGet("qadat-key");
+  if (!k) { k = Math.random().toString(36).slice(2, 12); storeSet("qadat-key", k); }
+  return k;
 }
+
+// نرد حقيقي بالنقط: بيلف وينط ويستقر على الرقم، عند الهوست والضيوف
+function DicePair({ dice, seq }: { dice: [number, number]; seq: number }) {
+  const [faces, setFaces] = useState<[number, number]>(dice);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (seq === 0) { setFaces(dice); return; }
+    if (reducedMotion()) { setFaces(dice); return; }
+    const iv = setInterval(() => {
+      setFaces([1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)]);
+    }, 80);
+    const els = ref.current?.querySelectorAll(".die");
+    if (els?.length) {
+      gsap.timeline()
+        .to(els, { y: -34, rotation: () => gsap.utils.random(-160, 160), scale: 1.12, duration: 0.32, stagger: 0.07, ease: "power2.out" })
+        .to(els, { y: 0, rotation: 0, scale: 1, duration: 0.42, stagger: 0.07, ease: "bounce.out" });
+    }
+    const done = setTimeout(() => { clearInterval(iv); setFaces(dice); }, 620);
+    return () => { clearInterval(iv); clearTimeout(done); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seq]);
+  return (
+    <div className="dice" ref={ref}>
+      {faces.map((n, d) => (
+        <div className="die" key={d}>
+          {Array.from({ length: 9 }, (_, k) => <div key={k} className={`pip ${PIPS[n].includes(k) ? "on" : ""}`} />)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Icon({ kind }: { kind: string }) {
   const paths: Record<string, string> = {
     airport: "M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z",
@@ -35,299 +77,785 @@ function Icon({ kind }: { kind: string }) {
   return <svg className="tileIcon" viewBox="0 0 24 24" aria-hidden="true"><path d={paths[kind] ?? paths.corner} fill="currentColor" /></svg>;
 }
 
-export default function App() {
-  const [screen, setScreen] = useState<"lobby" | "game">("lobby");
-  const [settings, setSettings] = useState<Settings>({ ...DEFAULT_SETTINGS });
-  const [humanNames, setHumanNames] = useState<string[]>(["يوسف", "صاحبي"]);
-  const [roomCode, setRoomCode] = useState("");
-  const [joinCode, setJoinCode] = useState("");
-  const [gs, setGs] = useState<GameState | null>(null);
-  const gsRef = useRef<GameState | null>(null);
-  const [selected, setSelected] = useState(9);
-  const [busy, setBusy] = useState(false);
-  const [displayPos, setDisplayPos] = useState<number[]>([]);
-  const [timer, setTimer] = useState(60);
-  const [grant, setGrant] = useState<null | "time" | "disc">(null);
-  const [tradeOpen, setTradeOpen] = useState(false);
-  const [offer, setOffer] = useState<TradeOffer | null>(null);
-  const [chat, setChat] = useState<string[]>([]);
-  const timerRef = useRef<number>(60);
-  const grantUsedRef = useRef(false);
-  const pendingDoubleRef = useRef(false);
+// فلوس بتتعد طالعة/نازلة + رقم طاير وعملات عند أي تغيير
+function Cash({ value }: { value: number }) {
+  const [shown, setShown] = useState(value);
+  const prev = useRef(value);
+  const obj = useRef({ v: value });
+  useEffect(() => {
+    if (reducedMotion()) { setShown(value); obj.current.v = value; prev.current = value; return; }
+    gsap.to(obj.current, {
+      v: value, duration: 0.7, ease: "power2.out",
+      onUpdate: () => setShown(Math.round(obj.current.v)),
+    });
+    prev.current = value;
+  }, [value]);
+  return <span className="pcash">${shown.toLocaleString()}</span>;
+}
 
-  const commit = (s: GameState) => { gsRef.current = s; setGs(s); };
-  const mutate = (fn: (s: GameState) => void) => {
-    if (!gsRef.current) return;
-    const s = clone(gsRef.current); fn(s); commit(s);
-  };
-
-  function startGame() {
-    const humans = humanNames.map((n) => n.trim()).filter(Boolean).slice(0, settings.maxPlayers);
-    if (humans.length < 1) return;
-    const seats: { name: string; bot: boolean }[] = humans.map((name) => ({ name, bot: false }));
-    if (settings.botsFill) {
-      let bi = 0;
-      while (seats.length < settings.maxPlayers) seats.push({ name: `بوت · ${BOT_NAMES[bi++ % BOT_NAMES.length]}`, bot: true });
+interface Floater { id: number; text: string; good: boolean }
+function PlayerCard({ p, active, propsCount, isMe }: {
+  p: GameState["players"][number]; active: boolean; propsCount: number; isMe: boolean;
+}) {
+  const [floaters, setFloaters] = useState<Floater[]>([]);
+  const prevCash = useRef(p.cash);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const diff = p.cash - prevCash.current;
+    prevCash.current = p.cash;
+    if (diff === 0 || reducedMotion()) return;
+    const id = Date.now() + Math.random();
+    setFloaters((f) => [...f, { id, text: `${diff > 0 ? "+" : "-"}$${Math.abs(diff).toLocaleString()}`, good: diff > 0 }]);
+    // عملات بتطير من كارت اللاعب
+    const host = ref.current;
+    if (host) {
+      for (let i = 0; i < 7; i++) {
+        const coin = document.createElement("span");
+        coin.className = "coin";
+        host.appendChild(coin);
+        gsap.fromTo(coin,
+          { x: 0, y: 0, opacity: 1, scale: gsap.utils.random(0.6, 1.1) },
+          {
+            x: gsap.utils.random(-70, 70), y: gsap.utils.random(-90, -30),
+            rotation: gsap.utils.random(-180, 180), opacity: 0,
+            duration: gsap.utils.random(0.7, 1.1), ease: "power2.out",
+            onComplete: () => coin.remove(),
+          });
+      }
     }
-    if (seats.length < 2) seats.push({ name: `بوت · ${BOT_NAMES[0]}`, bot: true });
-    const code = joinCode.trim().toUpperCase() || roomCode || Math.random().toString(36).slice(2, 7).toUpperCase();
-    setRoomCode(code);
-    const s = createGame(seats, settings);
-    commit(s);
-    setDisplayPos(s.players.map(() => 0));
-    setSelected(9); setChat([]); setGrant(null);
-    setScreen("game");
-    timerRef.current = 60; setTimer(60); grantUsedRef.current = false;
+    const t = setTimeout(() => setFloaters((f) => f.filter((x) => x.id !== id)), 1500);
+    return () => clearTimeout(t);
+  }, [p.cash]);
+  useEffect(() => {
+    if (active && ref.current && !reducedMotion()) {
+      gsap.fromTo(ref.current, { scale: 1 }, { scale: 1.025, duration: 0.22, yoyo: true, repeat: 1, ease: "power2.out" });
+    }
+  }, [active]);
+  return (
+    <div ref={ref} className={`player ${active ? "active" : ""}`} style={{ opacity: p.alive ? 1 : 0.4 }}>
+      <span className="avatar" style={{ background: p.color }}><i /><i /></span>
+      <span className="pinfo">
+        <span className="pname">{p.name}{isMe ? " (انت)" : ""}{p.prison ? " · في السجن" : ""}
+          {p.disconnected && <span className="disc">disconnected · غير متصل</span>}</span>
+        <Cash value={p.cash} />
+      </span>
+      <span className="pprops">{propsCount} بلد</span>
+      {floaters.map((f) => (
+        <span key={f.id} className={`floater ${f.good ? "good" : "bad"}`}>{f.text}</span>
+      ))}
+    </div>
+  );
+}
+
+// احتفال الفايز: كونفيتي مرسوم بـ GSAP
+function Confetti() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const host = ref.current;
+    if (!host || reducedMotion()) return;
+    const colors = ["#3DDC97", "#FFC24B", "#FF6B57", "#00B8A9", "#EAF6F2"];
+    for (let i = 0; i < 90; i++) {
+      const piece = document.createElement("span");
+      piece.className = "confetti";
+      piece.style.background = colors[i % colors.length];
+      piece.style.left = `${gsap.utils.random(0, 100)}%`;
+      host.appendChild(piece);
+      gsap.fromTo(piece,
+        { y: -30, rotation: 0, opacity: 1 },
+        {
+          y: window.innerHeight * 0.9, x: gsap.utils.random(-120, 120),
+          rotation: gsap.utils.random(360, 900), opacity: 0.9,
+          duration: gsap.utils.random(2.2, 3.8), delay: gsap.utils.random(0, 0.7),
+          ease: "power1.in", repeat: -1, repeatDelay: gsap.utils.random(0.2, 1.2),
+        });
+    }
+    return () => { gsap.killTweensOf(host.children); host.innerHTML = ""; };
+  }, []);
+  return <div className="confettiWrap" ref={ref} aria-hidden="true" />;
+}
+
+// مودال بيدخل بحركة ناعمة
+function Modal({ children, wide, winner }: { children: React.ReactNode; wide?: boolean; winner?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (ref.current && !reducedMotion()) {
+      gsap.fromTo(ref.current,
+        { y: 34, scale: 0.92, opacity: 0, rotateX: 6 },
+        { y: 0, scale: 1, opacity: 1, rotateX: 0, duration: 0.45, ease: "back.out(1.6)", transformPerspective: 700 });
+    }
+  }, []);
+  return (
+    <div className="overlay">
+      {winner && <Confetti />}
+      <div className={`modal ${wide ? "wide" : ""} ${winner ? "winner" : ""}`} ref={ref}>{children}</div>
+    </div>
+  );
+}
+
+interface HostCtx {
+  peer: Peer;
+  conns: Map<string, DataConnection>;
+  room: RoomState;
+  game: GameState | null;
+  timer: Snapshot["timer"];
+  offer: TradeOffer | null;
+  chat: string[];
+  diceSeq: number;
+  focusTile: number;
+  busy: boolean;
+  grantUsed: boolean;
+  pendingDouble: boolean;
+  debtSeq: number;
+  botTimer: ReturnType<typeof setTimeout> | null;
+  tick: ReturnType<typeof setInterval> | null;
+}
+
+export default function App() {
+  const myKey = useRef(myClientKey()).current;
+  const [name, setName] = useState(storeGet("qadat-name") || "");
+  const [mode, setMode] = useState<"home" | "host" | "guest">("home");
+  const [choice, setChoice] = useState<"create" | "join">(
+    new URLSearchParams(location.search).get("room") ? "join" : "create",
+  );
+  const [capacity, setCapacity] = useState<2 | 3 | 4>(4);
+  const [botsEnabled, setBotsEnabled] = useState(false);
+  const [joinCode, setJoinCode] = useState(normalizeCode(new URLSearchParams(location.search).get("room") ?? ""));
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [error, setError] = useState("");
+  const [connecting, setConnecting] = useState(false);
+  const [hostGone, setHostGone] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [selected, setSelected] = useState(9);
+  const [tradeOpen, setTradeOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(Date.now());
+  const hostRef = useRef<HostCtx | null>(null);
+  const guestRef = useRef<{ peer: Peer; conn: DataConnection | null; code: string; leaving: boolean; retries: number } | null>(null);
+  const screenRef = useRef<HTMLDivElement>(null);
+
+  const screen = !snap ? "home" : snap.room.phase === "waiting" ? "waiting" : "game";
+  // انتقال ناعم بين الشاشات
+  useEffect(() => {
+    if (screenRef.current && !reducedMotion()) {
+      gsap.fromTo(screenRef.current, { opacity: 0, y: 22 }, { opacity: 1, y: 0, duration: 0.5, ease: "power3.out" });
+    }
+  }, [screen]);
+
+  // عدّاد محلي لعرض المؤقت
+  useEffect(() => {
+    if (screen !== "game") return;
+    const iv = setInterval(() => setNowMs(Date.now()), 250);
+    return () => clearInterval(iv);
+  }, [screen]);
+
+  // الكارت يفتح على خانة الوقوف عند الكل
+  useEffect(() => { if (snap) setSelected(snap.focusTile); }, [snap?.focusTile]); // eslint-disable-line
+
+  // نطة القطعة عند كل خانة + نبض زرار النرد لما يبقى دوري
+  const posKey = snap?.game?.players.map((p) => p.pos).join(",");
+  const prevPos = useRef<number[]>([]);
+  useEffect(() => {
+    const players = snap?.game?.players ?? [];
+    players.forEach((p, k) => {
+      if (prevPos.current[k] !== undefined && prevPos.current[k] !== p.pos && !reducedMotion()) {
+        const el = document.getElementById(`token-${p.id}`);
+        if (el) gsap.timeline()
+          .to(el, { y: -18, scale: 1.18, duration: 0.12, ease: "power2.out" })
+          .to(el, { y: 0, scale: 1, duration: 0.16, ease: "bounce.out" });
+      }
+    });
+    prevPos.current = players.map((p) => p.pos);
+  }, [posKey]); // eslint-disable-line
+
+  const game = snap?.game ?? null;
+  const me = game?.players.find((p) => p.key === myKey) ?? null;
+  const myTurn = !!game && !!me && game.turn === me.id && me.alive && game.phase !== "over";
+  useEffect(() => {
+    const btn = document.querySelector(".rollBtn");
+    if (btn && myTurn && game?.phase === "roll" && !reducedMotion()) {
+      const tween = gsap.to(btn, { scale: 1.06, duration: 0.55, yoyo: true, repeat: -1, ease: "sine.inOut" });
+      return () => { tween.kill(); gsap.set(btn, { scale: 1 }); };
+    }
+  }, [myTurn, game?.phase]);
+
+  // ---------- الهوست ----------
+  function broadcast() {
+    const h = hostRef.current; if (!h) return;
+    const snapshot: Snapshot = {
+      type: "snapshot", room: structuredClone(h.room), game: h.game ? clone(h.game) : null,
+      timer: { ...h.timer }, offer: h.offer ? { ...h.offer } : null,
+      chat: [...h.chat], diceSeq: h.diceSeq, focusTile: h.focusTile,
+    };
+    setSnap(snapshot);
+    h.conns.forEach((conn) => { if (conn.open) conn.send(snapshot); });
   }
 
-  const state = gs;
-  const me = state ? cur(state) : null;
-  const humanTurn = !!state && !!me && !me.bot && me.alive && state.phase !== "over";
+  function resetTimer(h: HostCtx) {
+    h.timer = { endsAt: Date.now() + 60000, grant: null, grantEndsAt: 0 };
+    h.grantUsed = false;
+  }
 
-  // مؤقت الدور
-  useEffect(() => {
-    if (screen !== "game" || !state || state.phase === "over") return;
-    const iv = setInterval(() => {
-      if (busy || grant) return;
-      timerRef.current -= 1;
-      setTimer(timerRef.current);
-      if (timerRef.current <= 0) {
-        if (!grantUsedRef.current) { setGrant("time"); timerRef.current = 10; }
-        else endTurnFlow();
-      }
-    }, 1000);
-    return () => clearInterval(iv);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen, busy, grant, state?.turn, state?.phase]);
-
-  // دور البوت
-  useEffect(() => {
-    if (screen !== "game" || !state || busy) return;
-    const p = cur(state);
-    if (p.bot && p.alive && state.phase === "roll") {
-      const t = setTimeout(() => { void doRoll(); }, 900);
-      return () => clearTimeout(t);
+  function beginTurn(h: HostCtx) {
+    resetTimer(h);
+    broadcast();
+    const g = h.game; if (!g || g.phase === "over") return;
+    const p = cur(g);
+    if (p.skip > 0) {
+      setTimeout(() => {
+        if (!h.game || h.game.phase === "over") return;
+        const gg = clone(h.game); const pp = cur(gg);
+        if (pp.skip > 0) { pp.skip--; log(gg, `${pp.name} هيضيع الدور ده (إجازة)`); h.game = gg; }
+        endTurn(h);
+      }, 900);
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen, state?.turn, state?.phase, busy]);
+    if (p.bot) scheduleBotRoll(h);
+  }
 
-  // مزاد: بوتس تزايد + إغلاق عند انتهاء الوقت
-  useEffect(() => {
-    if (!state?.auction) return;
-    const iv = setInterval(() => {
-      const s0 = gsRef.current; if (!s0?.auction) return;
-      if (Date.now() >= s0.auction.endsAt) {
-        const s = clone(s0); closeAuction(s); commit(s);
-        void afterAction();
+  function endTurn(h: HostCtx) {
+    if (!h.game) return;
+    h.pendingDouble = false;
+    const g = clone(h.game); nextTurn(g); h.game = g;
+    beginTurn(h);
+  }
+
+  function scheduleBotRoll(h: HostCtx) {
+    if (h.botTimer) clearTimeout(h.botTimer);
+    h.botTimer = setTimeout(() => { void hostRoll(h); }, 950);
+  }
+
+  function afterAction(h: HostCtx) {
+    const g = h.game; if (!g) return;
+    if (g.phase === "over") { broadcast(); return; }
+    if (g.phase === "debt") { broadcast(); scheduleDebt(h); return; }
+    const p = cur(g);
+    if (p.bot) { const gg = clone(g); botDevelop(gg, p.id); h.game = gg; }
+    if (h.pendingDouble && p.alive) {
+      h.pendingDouble = false;
+      const gg = clone(h.game!); gg.phase = "roll"; log(gg, `${p.name} هيرمي تاني عشان جاب دبل`); h.game = gg;
+      resetTimer(h);
+      broadcast();
+      if (p.bot) scheduleBotRoll(h);
+      return;
+    }
+    endTurn(h);
+  }
+
+  function scheduleDebt(h: HostCtx) {
+    const seq = ++h.debtSeq;
+    setTimeout(() => {
+      if (!h.game || h.game.phase !== "debt" || seq !== h.debtSeq) return;
+      const debtor = h.game.players.find((p) => p.alive && p.cash < 0);
+      if (!debtor) return;
+      if (debtor.bot) {
+        const g = clone(h.game);
+        botSellHouses(g, debtor.id);
+        if (g.players[debtor.id].cash >= 0) { g.phase = "roll"; h.game = g; broadcast(); afterAction(h); return; }
+        declareBankrupt(g, debtor.id); h.game = g;
+        if (g.phase === "over") broadcast(); else endTurn(h);
         return;
       }
-      const a = s0.auction;
-      const bots = s0.players.filter((p) => p.bot && p.alive && p.id !== a.leader);
-      for (const b of bots) {
-        const cap = botAuctionCap(s0, b.id, a.tile);
-        if (a.bid + 10 <= cap && Math.random() < 0.55) {
-          mutate((s) => { placeBid(s, b.id, Math.min(cap, a.bid + (Math.random() < 0.3 ? 50 : 10))); });
-          break;
-        }
+      const savior = botBailout(h.game, debtor.id);
+      if (savior >= 0) {
+        const g = clone(h.game);
+        if (bailOut(g, savior, debtor.id)) { h.game = g; broadcast(); afterAction(h); }
       }
-    }, 1100);
-    return () => clearInterval(iv);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [!!state?.auction]);
-
-  async function animateMove(pid: number, from: number, steps: number) {
-    for (let k = 1; k <= steps; k++) {
-      const pos = (from + k) % 40;
-      setDisplayPos((d) => { const n = [...d]; n[pid] = pos; return n; });
-      const el = document.getElementById(`token-${pid}`);
-      if (el) gsap.fromTo(el, { y: 0 }, { y: -14, duration: 0.13, yoyo: true, repeat: 1, ease: "power2.out" });
-      await sleep(250);
-    }
+    }, 1600);
   }
 
-  async function doRoll() {
-    const s0 = gsRef.current; if (!s0 || busy) return;
-    setBusy(true); setGrant(null);
-    const s = clone(s0);
-    const p = cur(s);
-    if (p.skip > 0) {
-      p.skip--; log(s, `${p.name} هيضيع الدور ده (إجازة)`);
-      commit(s); await sleep(700); setBusy(false); endTurnFlow(); return;
-    }
+  async function hostRoll(h: HostCtx) {
+    const g0 = h.game;
+    if (!g0 || h.busy || g0.phase !== "roll") return;
+    h.busy = true;
     const d1 = 1 + Math.floor(Math.random() * 6), d2 = 1 + Math.floor(Math.random() * 6);
-    s.lastDice = [d1, d2];
-    commit(s);
-    gsap.fromTo("#die1,#die2", { rotation: 0, y: 0 }, { rotation: 16, y: -12, duration: 0.16, yoyo: true, repeat: 3, ease: "power1.inOut" });
-    await sleep(620);
-    const s2 = clone(gsRef.current!);
-    const pl = cur(s2);
-    log(s2, `${pl.name} رمى ${d1}+${d2}=${d1 + d2}${d1 === d2 ? " (دبل)" : ""}`);
+    let g = clone(g0);
+    g.lastDice = [d1, d2];
+    h.diceSeq++;
+    h.game = g;
+    broadcast(); // النرد بيتلف عند الكل
+    await sleep(680);
+    g = clone(h.game!);
+    const pl = cur(g);
+    log(g, `${pl.name} رمى ${d1}+${d2}=${d1 + d2}${d1 === d2 ? " (دبل)" : ""}`);
     if (pl.prison > 0) {
-      if (d1 === d2) { pl.prison = 0; log(s2, `${pl.name} جاب دبل وطلع من السجن`); }
+      if (d1 === d2) { pl.prison = 0; log(g, `${pl.name} جاب دبل وطلع من السجن`); }
       else {
-        pl.prison--; log(s2, `${pl.name} لسه في السجن`);
-        commit(s2); await sleep(650); setBusy(false); endTurnFlow(); return;
+        pl.prison--; log(g, `${pl.name} لسه في السجن`);
+        h.game = g; h.busy = false; broadcast();
+        await sleep(600); afterAction(h); return;
       }
     }
     if (d1 === d2) {
-      s2.doubles++;
-      if (s2.doubles >= 3) {
-        pl.pos = 10; pl.prison = 2; s2.doubles = 0;
-        log(s2, `${pl.name} جاب 3 دبل ورا بعض، راح السجن`);
-        commit(s2); syncDisplay(s2); await sleep(650); setBusy(false); endTurnFlow(); return;
+      g.doubles++;
+      if (g.doubles >= 3) {
+        pl.pos = 10; pl.prison = 2; g.doubles = 0; h.pendingDouble = false;
+        log(g, `${pl.name} جاب 3 دبل ورا بعض، راح السجن`);
+        h.game = g; h.focusTile = 10; h.busy = false; broadcast();
+        await sleep(600); afterAction(h); return;
       }
-    } else s2.doubles = 0;
-    pendingDoubleRef.current = d1 === d2;
-    const from = pl.pos;
-    commit(s2);
-    await animateMove(pl.id, from, d1 + d2);
-    const s3 = clone(gsRef.current!);
-    const pp = cur(s3);
-    const raw = from + d1 + d2;
-    pp.pos = raw % 40;
-    if (raw >= 40 && pp.pos !== 0) { pp.cash += 200; log(s3, `${pp.name} عدّى البداية +$200`); }
-    if (pp.pos === 0) { pp.cash += 300; log(s3, `${pp.name} وقف على البداية +$300`); }
-    setSelected(pp.pos);
-    const res = resolveLanding(s3, pp.id, d1 + d2);
-    syncDisplay(s3);
+    } else g.doubles = 0;
+    h.pendingDouble = d1 === d2;
+    const from = pl.pos, steps = d1 + d2;
+    h.game = g; broadcast();
+    // القطعة بتنط خانة خانة عند الكل
+    for (let k = 1; k <= steps; k++) {
+      const gg = clone(h.game!);
+      cur(gg).pos = (from + k) % 40;
+      h.game = gg; broadcast();
+      await sleep(240);
+    }
+    g = clone(h.game!);
+    const pp = cur(g);
+    const raw = from + steps;
+    if (raw >= 40 && pp.pos !== 0) { pp.cash += 200; log(g, `${pp.name} عدّى البداية +$200`); }
+    if (pp.pos === 0) { pp.cash += 300; log(g, `${pp.name} وقف على البداية +$300`); }
+    const res = resolveLanding(g, pp.id, steps);
+    h.focusTile = pp.pos;
     if (res === "buyPrompt") {
-      s3.phase = "buy";
-      commit(s3); setBusy(false);
+      g.phase = "buy";
+      h.game = g; h.busy = false; broadcast();
       if (pp.bot) {
-        await sleep(750);
-        const s4 = clone(gsRef.current!);
-        if (botWantsBuy(s4, pp.id, pp.pos)) buy(s4, pp.id, pp.pos);
-        else declineBuy(s4, pp.id);
-        commit(s4);
-        if (!gsRef.current!.auction) await afterAction();
+        await sleep(800);
+        const g2 = clone(h.game!);
+        if (g2.phase !== "buy") return;
+        if (botWantsBuy(g2, pp.id, pp.pos)) buy(g2, pp.id, pp.pos);
+        else declineBuy(g2, pp.id);
+        g2.phase = "roll"; h.game = g2; broadcast();
+        afterAction(h);
       }
       return;
     }
-    commit(s3); setBusy(false);
-    if (res !== "debt") await afterAction();
+    h.game = g; h.busy = false; broadcast();
+    if (res === "debt") scheduleDebt(h);
+    else afterAction(h);
   }
 
-  function syncDisplay(s: GameState) { setDisplayPos(s.players.map((p) => p.pos)); }
-
-  async function afterAction() {
-    const s = gsRef.current; if (!s || s.phase === "over" || s.phase === "debt") return;
-    const p = cur(s);
-    if (p.bot) mutate((x) => botDevelop(x, p.id));
-    if (pendingDoubleRef.current && p.alive) {
-      pendingDoubleRef.current = false;
-      mutate((x) => log(x, `${p.name} هيرمي تاني عشان جاب دبل`));
-      await sleep(500);
-      if (p.bot) void doRoll();
-      return;
+  function forceEndTurn(h: HostCtx) {
+    const g = h.game; if (!g || g.phase === "over") return;
+    const gg = clone(g);
+    log(gg, "الوقت خلص، الدور هيعدي");
+    if (gg.phase === "buy") declineBuy(gg, gg.turn);
+    if (gg.phase === "debt") {
+      const debtor = gg.players.find((p) => p.alive && p.cash < 0);
+      if (debtor) declareBankrupt(gg, debtor.id);
     }
-    endTurnFlow();
+    h.game = gg; h.pendingDouble = false;
+    if (gg.phase === "over") broadcast();
+    else endTurn(h);
   }
 
-  function endTurnFlow() {
-    setGrant(null); grantUsedRef.current = false;
-    timerRef.current = 60; setTimer(60);
-    mutate((s) => nextTurn(s));
+  function hostTick(h: HostCtx) {
+    const g = h.game;
+    if (!g || h.room.phase !== "playing" || g.phase === "over" || h.busy) return;
+    const now = Date.now();
+    if (!h.timer.grant && now > h.timer.endsAt) {
+      if (!h.grantUsed) {
+        h.timer.grant = "time"; h.timer.grantEndsAt = now + 10000;
+        const gg = clone(g); log(gg, "وقت الدور خلص"); h.game = gg;
+        broadcast();
+      } else forceEndTurn(h);
+    } else if (h.timer.grant === "time" && now > h.timer.grantEndsAt) {
+      forceEndTurn(h);
+    } else if (h.timer.grant === "disc" && now > h.timer.endsAt + 10000) {
+      forceEndTurn(h);
+    }
   }
 
-  function humanBuy() {
-    mutate((s) => { buy(s, s.turn, cur(s).pos); s.phase = "roll"; });
-    void afterAction();
+  function hostDispatch(h: HostCtx, actorKey: string, action: ClientAction) {
+    if (!authorizeAction(h.room, h.game, actorKey, action)) return;
+    const actor = h.game?.players.find((p) => p.key === actorKey);
+    switch (action.kind) {
+      case "start": {
+        h.room.members = h.room.members.filter((m) => m.connected || m.admin);
+        h.room.phase = "playing";
+        h.game = createGame(startSeats(h.room, BOT_NAMES));
+        h.offer = null; h.chat = []; h.diceSeq = 0; h.focusTile = 9; h.pendingDouble = false;
+        beginTurn(h);
+        return;
+      }
+      case "playAgain": {
+        backToWaiting(h.room);
+        h.game = null; h.offer = null; h.chat = []; h.pendingDouble = false;
+        broadcast();
+        return;
+      }
+      case "chat": {
+        if (!CHAT_PHRASES.includes(action.phrase)) return;
+        const member = h.room.members.find((m) => m.key === actorKey);
+        h.chat = [...h.chat, `${member?.name ?? ""}: ${action.phrase}`].slice(-12);
+        broadcast();
+        return;
+      }
+      case "grant": {
+        if (!h.timer.grant || !h.game) return;
+        const g = clone(h.game);
+        if (h.timer.grant === "disc") {
+          h.timer.endsAt = Math.max(h.timer.endsAt, Date.now()) + 60000;
+          log(g, "اديناله دقيقة زيادة عشان يرجع");
+        } else {
+          h.timer.endsAt = Date.now() + 120000;
+          h.grantUsed = true;
+          log(g, "حد اداله دقيقتين زيادة");
+        }
+        h.timer.grant = null;
+        h.game = g; broadcast();
+        return;
+      }
+      case "roll": void hostRoll(h); return;
+      case "buy": case "decline": {
+        if (!h.game || !actor) return;
+        const g = clone(h.game);
+        if (action.kind === "buy") buy(g, actor.id, cur(g).pos);
+        else declineBuy(g, actor.id);
+        g.phase = "roll"; h.game = g; broadcast();
+        afterAction(h);
+        return;
+      }
+      case "build": case "sellHouse": {
+        if (!h.game || !actor) return;
+        const g = clone(h.game);
+        if (action.kind === "build") build(g, actor.id, action.tile);
+        else sellHouse(g, actor.id, action.tile);
+        h.game = g; broadcast();
+        return;
+      }
+      case "tradeOffer": {
+        if (!h.game || !actor) return;
+        const offer: TradeOffer = { ...action.offer, from: actor.id };
+        const target = h.game.players[offer.to];
+        if (!target?.alive) return;
+        h.offer = offer; broadcast();
+        if (target.bot) {
+          setTimeout(() => {
+            if (!h.game || h.offer !== offer) return;
+            const g = clone(h.game);
+            if (botAcceptsTrade(g, offer)) executeTrade(g, offer);
+            else log(g, `${target.name} رفض التريد`);
+            h.offer = null; h.game = g; broadcast();
+          }, 900);
+        }
+        return;
+      }
+      case "tradeRespond": {
+        if (!h.game || !actor || !h.offer || h.offer.to !== actor.id) return;
+        const g = clone(h.game);
+        if (action.accept) executeTrade(g, h.offer);
+        else log(g, `${actor.name} رفض التريد`);
+        h.offer = null; h.game = g; broadcast();
+        return;
+      }
+      case "bail": {
+        if (!h.game || !actor) return;
+        const debtor = h.game.players.find((p) => p.alive && p.cash < 0);
+        if (!debtor) return;
+        const g = clone(h.game);
+        if (bailOut(g, actor.id, debtor.id)) { h.game = g; h.debtSeq++; broadcast(); afterAction(h); }
+        return;
+      }
+      case "bankrupt": {
+        if (!h.game || !actor) return;
+        const g = clone(h.game);
+        declareBankrupt(g, actor.id);
+        h.game = g; h.debtSeq++;
+        if (g.phase === "over") broadcast(); else endTurn(h);
+        return;
+      }
+    }
   }
-  function humanDecline() {
-    let auction = false;
-    mutate((s) => { auction = declineBuy(s, s.turn) === "auction"; if (!auction) s.phase = "roll"; });
-    if (!auction) void afterAction();
-  }
-  function grantTime() {
-    if (grant === "disc") { timerRef.current += 60; mutate((s) => log(s, "اديناله دقيقة زيادة عشان يرجع")); }
-    else { timerRef.current += 120; grantUsedRef.current = true; mutate((s) => log(s, "حد اداله دقيقتين زيادة")); }
-    setTimer(timerRef.current); setGrant(null);
-  }
-  function toggleDisc(pid: number) {
-    mutate((s) => {
-      const p = s.players[pid]; p.disconnected = !p.disconnected;
-      log(s, p.disconnected ? `${p.name} طلع من اللعبة · disconnected` : `${p.name} رجع اللعبة`);
+
+  function createRoomPeer(attempt = 0) {
+    const displayName = name.trim();
+    if (!displayName) { setError("اكتب اسمك الأول"); return; }
+    storeSet("qadat-name", displayName);
+    setError(""); setConnecting(true);
+    const code = makeRoomCode();
+    const peer = new Peer(peerIdForCode(code));
+    peer.on("open", () => {
+      const room = createRoom(code, capacity, botsEnabled, { key: myKey, name: displayName });
+      const h: HostCtx = {
+        peer, conns: new Map(), room, game: null,
+        timer: { endsAt: 0, grant: null, grantEndsAt: 0 },
+        offer: null, chat: [], diceSeq: 0, focusTile: 9,
+        busy: false, grantUsed: false, pendingDouble: false, debtSeq: 0,
+        botTimer: null, tick: null,
+      };
+      hostRef.current = h;
+      h.tick = setInterval(() => hostTick(h), 400);
+      setMode("host"); setConnecting(false);
+      broadcast();
     });
-    const p = gsRef.current!.players[pid];
-    if (p.disconnected) setGrant("disc");
-    else if (grant === "disc") setGrant(null);
+    peer.on("connection", (conn) => {
+      let guestKey = "";
+      conn.on("data", (raw) => {
+        const h = hostRef.current; if (!h) return;
+        const msg = raw as ClientMessage;
+        if (msg.type === "hello") {
+          const res = joinRoom(h.room, { key: msg.key, name: msg.name.trim() || "صاحبنا" });
+          if (!res.ok) {
+            conn.send({ type: "reject", reason: res.reason } satisfies HostMessage);
+            setTimeout(() => conn.close(), 300);
+            return;
+          }
+          guestKey = h.room.members.find((m) => m.key === msg.key)?.key
+            ?? h.room.members.find((m) => m.name === (msg.name.trim() || "صاحبنا") && m.connected)?.key
+            ?? msg.key;
+          h.conns.set(guestKey, conn);
+          if (h.game) {
+            const g = clone(h.game);
+            const player = g.players.find((p) => p.key === guestKey);
+            if (player?.disconnected) {
+              player.disconnected = false;
+              log(g, `${player.name} رجع اللعبة`);
+              if (h.timer.grant === "disc" && g.turn === player.id) h.timer.grant = null;
+              h.game = g;
+            }
+          }
+          broadcast();
+        } else if (msg.type === "action" && guestKey) {
+          hostDispatch(h, guestKey, msg.action);
+        }
+      });
+      conn.on("close", () => {
+        const h = hostRef.current; if (!h || !guestKey) return;
+        if (h.conns.get(guestKey) === conn) h.conns.delete(guestKey);
+        setConnected(h.room, guestKey, false);
+        if (h.game) {
+          const g = clone(h.game);
+          const player = g.players.find((p) => p.key === guestKey);
+          if (player && player.alive && !player.disconnected) {
+            player.disconnected = true;
+            log(g, `${player.name} طلع من اللعبة · disconnected`);
+            if (g.turn === player.id && g.phase !== "over" && !h.timer.grant) {
+              h.timer.grant = "disc";
+              h.timer.grantEndsAt = h.timer.endsAt + 10000;
+            }
+            h.game = g;
+          }
+        }
+        broadcast();
+      });
+    });
+    peer.on("error", (err) => {
+      if (err.type === "unavailable-id" && attempt < 5) { peer.destroy(); createRoomPeer(attempt + 1); return; }
+      setConnecting(false);
+      setError("حصلت مشكلة في الاتصال، جرب تاني");
+    });
   }
 
-  if (screen === "lobby" || !state || !me) {
-    const toggle = (key: keyof Settings, label: string) => (
-      <label className="toggle" key={key}>
-        <span>{label}</span>
-        <input type="checkbox" checked={!!settings[key]}
-          onChange={(e) => setSettings({ ...settings, [key]: e.target.checked })} />
-      </label>
-    );
+  // ---------- الضيف ----------
+  function joinRoomPeer(codeRaw: string) {
+    const displayName = name.trim();
+    const code = normalizeCode(codeRaw);
+    if (!displayName) { setError("اكتب اسمك الأول"); return; }
+    if (code.length < 4) { setError("اكتب كود الأوضة صح"); return; }
+    storeSet("qadat-name", displayName);
+    setError(""); setConnecting(true); setHostGone(false);
+    const peer = new Peer();
+    guestRef.current = { peer, conn: null, code, leaving: false, retries: 0 };
+    peer.on("open", () => connectToHost());
+    peer.on("error", (err) => {
+      if (err.type === "peer-unavailable") {
+        setConnecting(false);
+        setError("الكود ده مش موجود، أو الأدمن قفل اللعبة");
+      }
+    });
+  }
+
+  function connectToHost() {
+    const ctx = guestRef.current; if (!ctx) return;
+    const conn = ctx.peer.connect(peerIdForCode(ctx.code), { reliable: true });
+    ctx.conn = conn;
+    conn.on("open", () => {
+      ctx.retries = 0;
+      conn.send({ type: "hello", key: myKey, name: name.trim() } satisfies ClientMessage);
+    });
+    conn.on("data", (raw) => {
+      const msg = raw as HostMessage;
+      if (msg.type === "reject") {
+        setError(msg.reason); setConnecting(false); setSnap(null); setMode("home");
+        ctx.leaving = true; ctx.peer.destroy(); guestRef.current = null;
+        return;
+      }
+      setSnap(msg); setMode("guest"); setConnecting(false); setHostGone(false);
+    });
+    conn.on("close", () => {
+      if (ctx.leaving) return;
+      setHostGone(true);
+      // محاولة رجوع لنفس الأوضة بنفس المفتاح
+      if (ctx.retries < 20) {
+        ctx.retries++;
+        setTimeout(() => { if (!ctx.leaving && !ctx.peer.destroyed) connectToHost(); }, 3000);
+      }
+    });
+  }
+
+  function dispatch(action: ClientAction) {
+    if (mode === "host" && hostRef.current) hostDispatch(hostRef.current, myKey, action);
+    else if (mode === "guest" && guestRef.current?.conn?.open) {
+      guestRef.current.conn.send({ type: "action", action } satisfies ClientMessage);
+    }
+  }
+
+  function leaveRoom() {
+    if (hostRef.current) {
+      if (hostRef.current.tick) clearInterval(hostRef.current.tick);
+      hostRef.current.peer.destroy();
+      hostRef.current = null;
+    }
+    if (guestRef.current) {
+      guestRef.current.leaving = true;
+      guestRef.current.peer.destroy();
+      guestRef.current = null;
+    }
+    setSnap(null); setMode("home"); setHostGone(false); setError("");
+    history.replaceState(null, "", location.pathname);
+  }
+
+  const inviteLink = snap
+    ? `${location.origin}${location.pathname}?room=${snap.room.code}` : "";
+  function copyInvite() {
+    navigator.clipboard?.writeText(inviteLink).then(() => {
+      setCopied(true); setTimeout(() => setCopied(false), 1800);
+    }).catch(() => { /* ignore */ });
+  }
+
+  // ---------- الشاشات ----------
+  if (!snap) {
     return (
-      <div className="page">
+      <div className="page" ref={screenRef}>
         <header className="top">
           <div><h1>{GAME_NAME}</h1><div className="sub">{GAME_TAGLINE}</div></div>
         </header>
         <main className="lobby">
           <section className="panel">
-            <h2>اعمل أوضة والعب مع صحابك</h2>
+            <h2>العب مع صحابك أونلاين</h2>
             <label className="field">اسمك
-              <input value={humanNames[0] ?? ""} onChange={(e) => setHumanNames([e.target.value, ...humanNames.slice(1)])} />
+              <input value={name} placeholder="اكتب اسمك" maxLength={20}
+                onChange={(e) => setName(e.target.value)} />
             </label>
-            <label className="field">صحاب على نفس الجهاز (اسم في كل سطر، اختياري)
-              <textarea rows={3} value={humanNames.slice(1).join("\n")}
-                placeholder={"صاحبي\nصاحبتي"}
-                onChange={(e) => setHumanNames([humanNames[0] ?? "", ...e.target.value.split("\n")])} />
-            </label>
-            <div className="row">
-              <label className="field">عدد اللاعبين
-                <select value={settings.maxPlayers} onChange={(e) => setSettings({ ...settings, maxPlayers: +e.target.value })}>
-                  {[2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
-                </select>
-              </label>
-              <label className="field">فلوس البداية
-                <select value={settings.startingCash} onChange={(e) => setSettings({ ...settings, startingCash: +e.target.value })}>
-                  {[500, 1000, 1500, 2000, 2500, 3000].map((n) => <option key={n} value={n}>${n.toLocaleString()}</option>)}
-                </select>
-              </label>
-              <label className="field">دخول بكود أوضة
-                <input value={joinCode} placeholder="K7X2P" onChange={(e) => setJoinCode(e.target.value)} />
-              </label>
+            <div className="choiceRow">
+              <button className={`choiceBtn ${choice === "create" ? "sel" : ""}`}
+                onClick={() => setChoice("create")}>اعمل أوضة</button>
+              <button className={`choiceBtn ${choice === "join" ? "sel" : ""}`}
+                onClick={() => setChoice("join")}>ادخل بكود</button>
             </div>
-            <div className="toggles">
-              {toggle("privateRoom", "أوضة خاصة")}
-              {toggle("botsFill", "بوتس تملا الكراسي الفاضية")}
-              {toggle("doubleRentFullSet", "إيجار مضاعف عند إكمال المجموعة")}
-              {toggle("vacationCash", "فلوس الإجازة")}
-              {toggle("auction", "مزاد لو رفضت تشتري")}
-              {toggle("mortgage", "رهن البلدان")}
-              {toggle("evenBuild", "بناء متساوي")}
-              {toggle("randomizeOrder", "ترتيب لعب عشوائي")}
-            </div>
-            <button className="bigBtn" onClick={startGame}>ابدأ اللعب</button>
-            <p className="note">اللعب الأونلاين الحقيقي جاهز في المشروع (PartyServer) وخطوات نشره في README، والنسخة دي بتشتغل محليًا ضد بوتس أو صحاب على نفس الجهاز.</p>
+            {choice === "create" ? (
+              <>
+                <div className="field">عدد اللاعبين
+                  <div className="segRow">
+                    {([2, 3, 4] as const).map((n) => (
+                      <button key={n} className={`segBtn ${capacity === n ? "sel" : ""}`}
+                        onClick={() => setCapacity(n)}>{n}</button>
+                    ))}
+                  </div>
+                </div>
+                <div className="field">بوتس تكمل الكراسي الفاضية؟
+                  <div className="segRow">
+                    <button className={`segBtn ${!botsEnabled ? "sel" : ""}`}
+                      onClick={() => setBotsEnabled(false)}>لأ</button>
+                    <button className={`segBtn ${botsEnabled ? "sel" : ""}`}
+                      onClick={() => setBotsEnabled(true)}>أيوه</button>
+                  </div>
+                </div>
+                <button className="bigBtn" disabled={connecting} onClick={() => createRoomPeer()}>
+                  {connecting ? "بنعمل الأوضة..." : "اعمل الأوضة"}
+                </button>
+                <p className="note">هتاخد كود تبعته لصحابك، واللعبة مش هتبدأ غير لما تكونوا اتنين على الأقل وتدوس انت ابدأ.</p>
+              </>
+            ) : (
+              <>
+                <label className="field">كود الأوضة
+                  <input value={joinCode} placeholder="ABC123" maxLength={6} dir="ltr"
+                    style={{ textAlign: "center", letterSpacing: 4, fontWeight: 800 }}
+                    onChange={(e) => setJoinCode(normalizeCode(e.target.value))} />
+                </label>
+                <button className="bigBtn" disabled={connecting} onClick={() => joinRoomPeer(joinCode)}>
+                  {connecting ? "بندخل الأوضة..." : "ادخل الأوضة"}
+                </button>
+              </>
+            )}
+            {error && <p className="errorNote">{error}</p>}
           </section>
         </main>
       </div>
     );
   }
 
+  const { room, timer, offer, chat } = snap;
+  const isAdmin = room.members.find((m) => m.key === myKey)?.admin ?? false;
+
+  if (room.phase === "waiting") {
+    const connected = connectedHumans(room);
+    const emptySeats = room.capacity - room.members.length;
+    return (
+      <div className="page" ref={screenRef}>
+        <header className="top">
+          <div><h1>{GAME_NAME}</h1><div className="sub">أوضة {room.capacity} لاعبين{room.botsEnabled ? " · البوتس هتكمل الكراسي" : ""}</div></div>
+          <button className="pill ghost" onClick={leaveRoom}>اخرج</button>
+        </header>
+        <main className="lobby">
+          <section className="panel waiting">
+            <div className="sub">كود الأوضة، ابعته لصحابك</div>
+            <div className="roomCode" dir="ltr">{room.code}</div>
+            <button className="pill" onClick={copyInvite}>{copied ? "اتنسخ" : "انسخ لينك الدعوة"}</button>
+            <div className="waitList">
+              {room.members.map((m) => (
+                <div key={m.key} className="waitRow">
+                  <span className="avatar sm" style={{ background: m.admin ? "var(--mint)" : "var(--amber)" }}><i /><i /></span>
+                  <b>{m.name}{m.key === myKey ? " (انت)" : ""}</b>
+                  {m.admin && <span className="chip">الأدمن</span>}
+                  {!m.connected && <span className="disc">disconnected · غير متصل</span>}
+                </div>
+              ))}
+              {Array.from({ length: Math.max(emptySeats, 0) }, (_, i) => (
+                <div key={i} className="waitRow empty">
+                  {room.botsEnabled ? "كرسي فاضي، بوت هيكمله" : "مستنيين صاحبك يدخل بالكود..."}
+                </div>
+              ))}
+            </div>
+            {hostGone && <p className="errorNote">الاتصال بالأدمن اتقطع، بنحاول نرجع...</p>}
+            {isAdmin ? (
+              <>
+                <button className="bigBtn" disabled={!canStart(room, myKey)}
+                  onClick={() => dispatch({ kind: "start" })}>
+                  ابدأ اللعبة ({connected.length}/{room.capacity})
+                </button>
+                {connected.length < 2 &&
+                  <p className="note">اللعبة مش هتبدأ غير لما صاحبك يدخل بالكود وتكونوا اتنين على الأقل.</p>}
+              </>
+            ) : (
+              <p className="waitingNote">مستنيين الأدمن يبدأ اللعبة...</p>
+            )}
+          </section>
+        </main>
+      </div>
+    );
+  }
+
+  if (!game || !me) return null;
+  const current = cur(game);
   const tile = TILES[selected];
-  const prop = state.props[selected];
-  const ownerProps = prop.owner >= 0 ? ownedBy(state, prop.owner) : [];
+  const prop = game.props[selected];
+  const ownerProps = prop.owner >= 0 ? ownedBy(game, prop.owner) : [];
   const buildC = tile.set ? SETS[tile.set].buildCost : 0;
   const rentTxt = tile.kind === "airport" ? "الإيجار من $25 لحد $200"
     : tile.kind === "utility" ? "الإيجار 4 أضعاف النرد"
-    : tile.rent ? `الإيجار $${rentOf(state, selected, state.lastDice[0] + state.lastDice[1]) || tile.rent} · البيت $${buildC} · الفندق $${buildC}` : "";
-  const myTurnProps = humanTurn && prop.owner === state.turn;
-  const debtPlayer = state.phase === "debt" ? state.players.find((p) => p.alive && p.cash < 0) : undefined;
+    : tile.rent ? `الإيجار $${rentOf(game, selected, game.lastDice[0] + game.lastDice[1]) || tile.rent} · البيت $${buildC} · الفندق $${buildC}` : "";
+  const myProp = myTurn && prop.owner === me.id;
+  const debtor = game.phase === "debt" ? game.players.find((p) => p.alive && p.cash < 0) : undefined;
+  const secondsLeft = Math.max(0, Math.ceil((timer.endsAt - nowMs) / 1000));
+  const grantSeconds = Math.max(0, Math.ceil((timer.grantEndsAt - nowMs) / 1000));
 
   return (
-    <div className="page">
+    <div className="page" ref={screenRef}>
       <header className="top">
         <div><h1>{GAME_NAME}</h1>
-          <div className="sub">خريطة البلدان القليلة · أوضة {roomCode} · البداية ${state.settings.startingCash.toLocaleString()}
-            {state.settings.vacationCash && state.vacationPot > 0 ? ` · فلوس الإجازة $${state.vacationPot}` : ""}</div></div>
-        <button className="pill" onClick={() => navigator.clipboard?.writeText(`${location.href}#${roomCode}`)}>انسخ اللينك</button>
+          <div className="sub">أوضة <span dir="ltr">{room.code}</span> · البداية ${STARTING_CASH.toLocaleString()}</div></div>
+        <div className="topBtns">
+          <button className="pill" onClick={copyInvite}>{copied ? "اتنسخ" : "انسخ لينك الدعوة"}</button>
+          <button className="pill ghost" onClick={leaveRoom}>اخرج</button>
+        </div>
       </header>
+      {hostGone && <p className="errorNote center">الاتصال بالأدمن اتقطع، بنحاول نرجعك مكانك...</p>}
       <main className="game">
         <section className="boardWrap">
           <div className="board">
@@ -335,7 +863,7 @@ export default function App() {
               const r = Math.floor(cell / 11), c = cell % 11;
               const idx = TILES.findIndex((_, i) => { const [tc, tr] = tileRC(i); return tc === c && tr === r; });
               if (idx < 0) return <div key={cell} style={{ visibility: "hidden" }} />;
-              const t = TILES[idx], pr = state.props[idx];
+              const t = TILES[idx], pr = game.props[idx];
               return (
                 <button key={cell} className={`tile ${selected === idx ? "sel" : ""}`} onClick={() => setSelected(idx)}>
                   {t.set && <span className="band" style={{ background: SETS[t.set].color }} />}
@@ -343,21 +871,21 @@ export default function App() {
                     ? <span className="flag" style={{ background: flagBg(t.set) }} />
                     : <Icon kind={t.kind} />}
                   <span className="tname">{t.name.replace("سان فرانسيسكو", "سان فران.")}</span>
-                  {t.price && <span className="tprice">${t.price}{pr.mortgaged ? " · مرهونة" : ""}</span>}
+                  {t.price && <span className="tprice">${t.price}</span>}
                   {pr.houses > 0 && <span className="houses">{Array.from({ length: pr.houses }, (_, k) =>
                     <span key={k} className={`house ${pr.houses === 5 ? "hotel" : ""}`} />)}</span>}
-                  {pr.owner >= 0 && <span className="ownerBar" style={{ background: state.players[pr.owner].color }} />}
+                  {pr.owner >= 0 && <span className="ownerBar" style={{ background: game.players[pr.owner].color }} />}
                 </button>
               );
             })}
           </div>
-          {state.players.map((p, k) => {
-            const [c, r] = tileRC(displayPos[k] ?? p.pos);
-            const off = [[-13, -13], [13, -13], [-13, 13], [13, 13], [0, -18]][k];
+          {game.players.map((p, k) => {
+            const [c, r] = tileRC(p.pos);
+            const off = [[-13, -13], [13, -13], [-13, 13], [13, 13]][k % 4];
             return p.alive && (
               <div key={p.id} id={`token-${p.id}`} className="token"
                 style={{
-                  background: p.color,
+                  background: p.color, opacity: p.disconnected ? 0.45 : 1,
                   left: `calc(${(c + 0.5) / 11 * 100}% + ${off[0]}px)`,
                   top: `calc(${(r + 0.5) / 11 * 100}% + ${off[1]}px)`,
                 }}><i /><i /></div>
@@ -366,183 +894,181 @@ export default function App() {
           <div className="centre">
             <h2>{GAME_NAME}</h2>
             <p>{GAME_TAGLINE}</p>
-            <div className="dice"><Die n={state.lastDice[0]} id="die1" /><Die n={state.lastDice[1]} id="die2" /></div>
+            <DicePair dice={game.lastDice} seq={snap.diceSeq} />
             <div className="turnLabel">
-              {state.phase === "over" ? `الفايز هو ${state.players[state.winner]?.name}`
-                : me.bot ? `${me.name} بيلعب` : `دور ${me.name}`}
+              {game.phase === "over" ? `الفايز هو ${game.players[game.winner]?.name}`
+                : myTurn ? "دورك" : `دور ${current.name}`}
             </div>
-            {humanTurn && state.phase === "roll" && (
-              <button className="rollBtn" disabled={busy} onClick={() => void doRoll()}>ارمي النرد</button>
+            {myTurn && game.phase === "roll" && (
+              <>
+                <button className="rollBtn" onClick={() => dispatch({ kind: "roll" })}>ارمي النرد</button>
+                <button className="ghostBtn" onClick={() => setTradeOpen(true)}>اعمل تريد</button>
+              </>
             )}
-            {humanTurn && state.phase === "roll" && (
-              <button className="ghostBtn" onClick={() => setTradeOpen(true)}>اعمل تريد</button>
-            )}
-            <div className="timerWrap">
-              <div className="timerBar"><div className="timerFill"
-                style={{ width: `${Math.min(100, Math.max(timer, 0) / 60 * 100)}%`, background: timer <= 10 ? "var(--coral)" : "var(--mint)" }} /></div>
-              <div className="timerRow">
-                <span>{Math.max(timer, 0)}s</span>
-                {grant && <button className="grantBtn" onClick={grantTime}>
-                  {grant === "disc" ? "اديله دقيقة زيادة عشان يرجع" : "اديله دقيقتين زيادة"}</button>}
+            {game.phase !== "over" && (
+              <div className="timerWrap">
+                <div className="timerBar"><div className="timerFill"
+                  style={{ width: `${Math.min(100, secondsLeft / 60 * 100)}%`, background: secondsLeft <= 10 ? "var(--coral)" : "var(--mint)" }} /></div>
+                <div className="timerRow">
+                  <span>{secondsLeft}s</span>
+                  {timer.grant && current.id !== me.id && (
+                    <button className="grantBtn" onClick={() => dispatch({ kind: "grant" })}>
+                      {timer.grant === "disc"
+                        ? "اديله دقيقة زيادة عشان يرجع"
+                        : `اديله دقيقتين زيادة (${grantSeconds})`}
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-            <div className="log">{state.log.slice(0, 3).map((l, i) => <div key={i}>{l}</div>)}</div>
+            )}
+            <div className="log">{game.log.slice(0, 3).map((l, i) => <div key={`${l}-${i}`}>{l}</div>)}</div>
           </div>
         </section>
 
         <aside>
           <div className="players">
-            {state.players.map((p, k) => (
-              <button key={p.id} className={`player ${k === state.turn && p.alive ? "active" : ""}`}
-                style={{ opacity: p.alive ? 1 : 0.4 }} onClick={() => toggleDisc(p.id)} title="دوس عشان تجرب الانقطاع">
-                <span className="avatar" style={{ background: p.color }}><i /><i /></span>
-                <span className="pinfo">
-                  <span className="pname">{p.name}{p.prison ? " · في السجن" : ""}
-                    {p.disconnected && <span className="disc">disconnected · غير متصل</span>}</span>
-                  <span className="pcash">${p.cash.toLocaleString()}</span>
-                </span>
-                <span className="pprops">{ownedBy(state, p.id).length} بلد</span>
-              </button>
+            {game.players.map((p) => (
+              <PlayerCard key={p.id} p={p} active={p.id === game.turn && p.alive}
+                propsCount={ownedBy(game, p.id).length} isMe={p.id === me.id} />
             ))}
           </div>
 
-          <div className="card">
-            <div className="cardHead"><span className="sun" /><span className="pyr" /><span className="pyr pyr2" /></div>
-            <div className="cardBody">
-              <div className="cardTitle">
-                {tile.set && <span className="flag big" style={{ background: flagBg(tile.set) }} />}
-                <h3>{tile.name}</h3>
-                {tile.price && <span className="price">${tile.price}</span>}
-              </div>
-              {tile.price
-                ? <>
-                  <div className="chips"><span className="chip">{rentTxt}</span>
-                    {prop.houses > 0 && <span className="chip">{prop.houses === 5 ? "فندق" : `${prop.houses} بيت`}</span>}
-                    {prop.mortgaged && <span className="chip">مرهونة</span>}</div>
-                  <div className="rentRow"><span>المالك</span>
-                    <b>{prop.owner >= 0 ? `${state.players[prop.owner].name} · معاه ${ownerProps.length} بلد` : "لسه محدش"}</b></div>
-                  {ownerProps.length > 0 && <div className="chips">
-                    {ownerProps.map(({ t, i }) => <span key={i} className="chip">{t.name} <b>${t.price}</b></span>)}
-                  </div>}
-                </>
-                : <p className="note">خانة خاصة.</p>}
-              {state.phase === "buy" && humanTurn && selected === me.pos && (
-                <div className="cardBtns">
-                  <button className="buyBtn" onClick={humanBuy}>اشتري بـ ${tile.price}</button>
-                  <button className="skipBtn" onClick={humanDecline}>عدّي</button>
-                </div>
-              )}
-              {myTurnProps && (
-                <div className="cardBtns wrap">
-                  {canBuild(state, state.turn, selected) &&
-                    <button className="buyBtn" onClick={() => mutate((s) => { build(s, s.turn, selected); })}>
-                      ابني {prop.houses === 4 ? "فندق" : "بيت"} بـ ${buildC}</button>}
-                  {prop.houses > 0 &&
-                    <button className="skipBtn" onClick={() => mutate((s) => { sellHouse(s, s.turn, selected); })}>بيع بيت</button>}
-                  {state.settings.mortgage && !prop.mortgaged && prop.houses === 0 &&
-                    <button className="skipBtn" onClick={() => mutate((s) => { mortgage(s, s.turn, selected); })}>
-                      ارهن وخد ${mortgageValue(selected)}</button>}
-                  {prop.mortgaged &&
-                    <button className="buyBtn" onClick={() => mutate((s) => { unmortgage(s, s.turn, selected); })}>
-                      فك الرهن بـ ${unmortgageCost(selected)}</button>}
-                </div>
-              )}
-            </div>
-          </div>
+          <TileCard key={selected} tile={tile} prop={prop} ownerProps={ownerProps}
+            ownerName={prop.owner >= 0 ? game.players[prop.owner].name : ""}
+            rentTxt={rentTxt} buildC={buildC}
+            showBuy={game.phase === "buy" && myTurn && selected === me.pos}
+            onBuy={() => dispatch({ kind: "buy" })}
+            onDecline={() => dispatch({ kind: "decline" })}
+            myProp={myProp}
+            canBuildHere={myProp && canBuild(game, me.id, selected)}
+            onBuild={() => dispatch({ kind: "build", tile: selected })}
+            onSell={() => dispatch({ kind: "sellHouse", tile: selected })} />
 
           <div className="panel chat">
             <div className="chatLog">{chat.slice(-4).map((c, i) => <div key={i}>{c}</div>)}</div>
             <div className="chips">
-              {["يلا بينا", "حظك حلو", "هفلّسك", "استنى عليا", "لعبة حلوة"].map((phrase) => (
-                <button key={phrase} className="chip btn" onClick={() => setChat([...chat, `${me.name}: ${phrase}`])}>{phrase}</button>
+              {CHAT_PHRASES.map((phrase) => (
+                <button key={phrase} className="chip btn"
+                  onClick={() => dispatch({ kind: "chat", phrase })}>{phrase}</button>
               ))}
             </div>
           </div>
-          <p className="note">دوس على أي بلد عشان تشوف سعرها وإيجارها وتكلفة تطويرها. دوس على لاعب عشان تجرب شكله وهو disconnected.</p>
+          <p className="note">دوس على أي بلد عشان تشوف سعرها وإيجارها وتكلفة تطويرها.</p>
         </aside>
       </main>
 
-      {state.auction && (
-        <div className="overlay"><div className="modal">
-          <h3>مزاد على {TILES[state.auction.tile].name}</h3>
-          <p>أعلى مزايدة: <b>${state.auction.bid}</b>
-            {state.auction.leader >= 0 ? ` من ${state.players[state.auction.leader].name}` : " لسه محدش زايد"}</p>
-          <div className="cardBtns">
-            {[2, 10, 100].map((inc) => (
-              <button key={inc} className="buyBtn" disabled={!humanTurn && state.players.every((p) => p.bot)}
-                onClick={() => {
-                  const bidder = state.players.find((p) => !p.bot && p.alive);
-                  if (bidder) mutate((s) => { placeBid(s, bidder.id, (s.auction?.bid ?? 0) + inc); });
-                }}>+${inc}</button>
-            ))}
-          </div>
-          <p className="note">المزاد بيقفل لوحده لما الوقت يخلص، وكل مزايدة بتزود الوقت شوية.</p>
-        </div></div>
-      )}
-
-      {debtPlayer && (
-        <div className="overlay"><div className="modal">
-          <h3>{debtPlayer.name} فلوسه خلصت</h3>
-          <p>محتاج ${-debtPlayer.cash} عشان يكمل. حد ينقذه، أو يرهن بلاده، أو يفلس ويطلع.</p>
+      {debtor && (
+        <Modal>
+          <h3>{debtor.name} فلوسه خلصت</h3>
+          <p>محتاج ${-debtor.cash} عشان يكمل. حد ينقذه أو يفلس ويطلع.</p>
           <div className="cardBtns wrap">
-            {state.players.filter((p) => p.alive && p.id !== debtPlayer.id && p.cash >= -debtPlayer.cash + 50).map((p) => (
-              <button key={p.id} className="buyBtn" onClick={() => {
-                mutate((s) => { bailOut(s, p.id, debtPlayer.id); });
-                void afterAction();
-              }}>{p.name} ينقذه</button>
-            ))}
-            <button className="skipBtn" onClick={() => {
-              mutate((s) => { botRaiseCash(s, debtPlayer.id); if (s.players[debtPlayer.id].cash >= 0) s.phase = "roll"; });
-              if ((gsRef.current?.players[debtPlayer.id].cash ?? -1) >= 0) void afterAction();
-            }}>ارهن بلاده</button>
-            <button className="dangerBtn" onClick={() => {
-              mutate((s) => declareBankrupt(s, debtPlayer.id));
-              if (gsRef.current?.phase !== "over") endTurnFlow();
-            }}>يفلس ويطلع</button>
+            {debtor.id !== me.id && me.alive && me.cash >= -debtor.cash + 50 && (
+              <button className="buyBtn" onClick={() => dispatch({ kind: "bail" })}>
+                أنقذه واديله ${-debtor.cash + 50}
+              </button>
+            )}
+            {debtor.id === me.id && (
+              <button className="dangerBtn" onClick={() => dispatch({ kind: "bankrupt" })}>أفلس وأطلع</button>
+            )}
+            {debtor.id !== me.id && <p className="note">مستنيين نشوف حد هينقذه ولا هيفلس...</p>}
           </div>
-        </div></div>
+        </Modal>
       )}
 
-      {tradeOpen && (
-        <TradeModal state={state} onClose={() => setTradeOpen(false)}
-          onSend={(o) => {
-            setTradeOpen(false);
-            const target = state.players[o.to];
-            if (target.bot) {
-              if (botAcceptsTrade(state, o)) { mutate((s) => { executeTrade(s, o); }); }
-              else mutate((s) => log(s, `${target.name} رفض التريد`));
-            } else setOffer(o);
-          }} />
+      {tradeOpen && myTurn && (
+        <TradeModal game={game} from={me.id} onClose={() => setTradeOpen(false)}
+          onSend={(o) => { setTradeOpen(false); dispatch({ kind: "tradeOffer", offer: o }); }} />
       )}
-      {offer && (
-        <div className="overlay"><div className="modal">
-          <h3>عرض تريد من {state.players[offer.from].name}</h3>
+      {offer && offer.to === me.id && (
+        <Modal>
+          <h3>عرض تريد من {game.players[offer.from].name}</h3>
           <p>هيديك ${offer.giveCash} و{offer.giveProps.map((i) => TILES[i].name).join("، ") || "من غير بلاد"}،
             وياخد ${offer.getCash} و{offer.getProps.map((i) => TILES[i].name).join("، ") || "من غير بلاد"}.</p>
           <div className="cardBtns">
-            <button className="buyBtn" onClick={() => { mutate((s) => { executeTrade(s, offer); }); setOffer(null); }}>اقبل</button>
-            <button className="skipBtn" onClick={() => { mutate((s) => log(s, `${s.players[offer.to].name} رفض التريد`)); setOffer(null); }}>ارفض</button>
+            <button className="buyBtn" onClick={() => dispatch({ kind: "tradeRespond", accept: true })}>اقبل</button>
+            <button className="skipBtn" onClick={() => dispatch({ kind: "tradeRespond", accept: false })}>ارفض</button>
           </div>
-        </div></div>
+        </Modal>
+      )}
+      {offer && offer.from === me.id && (
+        <div className="toast">بعت عرض التريد، مستنيين {game.players[offer.to].name} يرد...</div>
       )}
 
-      {state.phase === "over" && (
-        <div className="overlay"><div className="modal winner">
+      {game.phase === "over" && (
+        <Modal winner>
           <div className="sub">{GAME_NAME}</div>
-          <h2>الفايز هو <span>{state.players[state.winner]?.name}</span></h2>
+          <h2>الفايز هو <span>{game.players[game.winner]?.name}</span></h2>
           <p>آخر واحد واقف هو اللي كسب</p>
-          <button className="bigBtn" onClick={() => setScreen("lobby")}>العب تاني</button>
-        </div></div>
+          <button className="bigBtn" onClick={() => dispatch({ kind: "playAgain" })}>العب تاني</button>
+          <p className="note">هنرجع كلنا لشاشة انتظار نفس الأوضة بنفس الكود.</p>
+        </Modal>
       )}
     </div>
   );
 }
 
-function TradeModal({ state, onClose, onSend }: {
-  state: GameState; onClose: () => void; onSend: (o: TradeOffer) => void;
+// كارت البلد المختصر، بيدخل بقلبة وانزلاق
+function TileCard(props: {
+  tile: typeof TILES[number]; prop: { owner: number; houses: number };
+  ownerProps: { t: typeof TILES[number]; i: number }[]; ownerName: string;
+  rentTxt: string; buildC: number; showBuy: boolean;
+  onBuy: () => void; onDecline: () => void;
+  myProp: boolean; canBuildHere: boolean; onBuild: () => void; onSell: () => void;
 }) {
-  const from = state.turn;
-  const others = state.players.filter((p) => p.alive && p.id !== from);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (ref.current && !reducedMotion()) {
+      gsap.fromTo(ref.current,
+        { rotateY: -55, x: 36, opacity: 0 },
+        { rotateY: 0, x: 0, opacity: 1, duration: 0.5, ease: "back.out(1.4)", transformPerspective: 800 });
+    }
+  }, []);
+  const { tile, prop } = props;
+  return (
+    <div className="card" ref={ref}>
+      <div className="cardHead"><span className="sun" /><span className="pyr" /><span className="pyr pyr2" /></div>
+      <div className="cardBody">
+        <div className="cardTitle">
+          {tile.set && <span className="flag big" style={{ background: flagBg(tile.set) }} />}
+          <h3>{tile.name}</h3>
+          {tile.price && <span className="price">${tile.price}</span>}
+        </div>
+        {tile.price
+          ? <>
+            <div className="chips"><span className="chip">{props.rentTxt}</span>
+              {prop.houses > 0 && <span className="chip">{prop.houses === 5 ? "فندق" : `${prop.houses} بيت`}</span>}</div>
+            <div className="rentRow"><span>المالك</span>
+              <b>{prop.owner >= 0 ? `${props.ownerName} · معاه ${props.ownerProps.length} بلد` : "لسه محدش"}</b></div>
+            {props.ownerProps.length > 0 && <div className="chips">
+              {props.ownerProps.map(({ t, i }) => <span key={i} className="chip">{t.name} <b>${t.price}</b></span>)}
+            </div>}
+          </>
+          : <p className="note">خانة خاصة.</p>}
+        {props.showBuy && (
+          <div className="cardBtns">
+            <button className="buyBtn" onClick={props.onBuy}>اشتري بـ ${tile.price}</button>
+            <button className="skipBtn" onClick={props.onDecline}>عدّي</button>
+          </div>
+        )}
+        {props.myProp && (
+          <div className="cardBtns wrap">
+            {props.canBuildHere &&
+              <button className="buyBtn" onClick={props.onBuild}>
+                ابني {prop.houses === 4 ? "فندق" : "بيت"} بـ ${props.buildC}</button>}
+            {prop.houses > 0 &&
+              <button className="skipBtn" onClick={props.onSell}>بيع بيت</button>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TradeModal({ game, from, onClose, onSend }: {
+  game: GameState; from: number; onClose: () => void;
+  onSend: (o: Omit<TradeOffer, "from">) => void;
+}) {
+  const others = game.players.filter((p) => p.alive && p.id !== from);
   const [to, setTo] = useState(others[0]?.id ?? -1);
   const [giveCash, setGiveCash] = useState(0);
   const [getCash, setGetCash] = useState(0);
@@ -551,7 +1077,7 @@ function TradeModal({ state, onClose, onSend }: {
   const toggle = (list: number[], set: (v: number[]) => void, i: number) =>
     set(list.includes(i) ? list.filter((x) => x !== i) : [...list, i]);
   return (
-    <div className="overlay"><div className="modal wide">
+    <Modal wide>
       <h3>اعمل تريد</h3>
       <label className="field">مع مين
         <select value={to} onChange={(e) => { setTo(+e.target.value); setGetProps([]); }}>
@@ -563,7 +1089,7 @@ function TradeModal({ state, onClose, onSend }: {
           <h4>هتدي</h4>
           <label className="field">فلوس<input type="number" min={0} value={giveCash}
             onChange={(e) => setGiveCash(Math.max(0, +e.target.value))} /></label>
-          {ownedBy(state, from).map(({ t, i }) => (
+          {ownedBy(game, from).map(({ t, i }) => (
             <label key={i} className="check"><input type="checkbox" checked={giveProps.includes(i)}
               onChange={() => toggle(giveProps, setGiveProps, i)} /> {t.name} (${t.price})</label>
           ))}
@@ -572,16 +1098,16 @@ function TradeModal({ state, onClose, onSend }: {
           <h4>هتاخد</h4>
           <label className="field">فلوس<input type="number" min={0} value={getCash}
             onChange={(e) => setGetCash(Math.max(0, +e.target.value))} /></label>
-          {ownedBy(state, to).map(({ t, i }) => (
+          {ownedBy(game, to).map(({ t, i }) => (
             <label key={i} className="check"><input type="checkbox" checked={getProps.includes(i)}
               onChange={() => toggle(getProps, setGetProps, i)} /> {t.name} (${t.price})</label>
           ))}
         </div>
       </div>
       <div className="cardBtns">
-        <button className="buyBtn" onClick={() => onSend({ from, to, giveCash, getCash, giveProps, getProps })}>ابعت العرض</button>
+        <button className="buyBtn" onClick={() => onSend({ to, giveCash, getCash, giveProps, getProps })}>ابعت العرض</button>
         <button className="skipBtn" onClick={onClose}>إلغاء</button>
       </div>
-    </div></div>
+    </Modal>
   );
 }

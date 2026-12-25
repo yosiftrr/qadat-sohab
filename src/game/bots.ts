@@ -1,7 +1,7 @@
 import { TILES } from "./board";
 import {
-  type GameState, type TradeOffer, ownedBy, ownsFullSet, canBuild, build,
-  tradeValue, mortgage, setTiles,
+  type GameState, type TradeOffer, ownedBy, canBuild, build, sellHouse,
+  tradeValue, setTiles,
 } from "./engine";
 
 // قيمة البلد عند البوت: إكمال مجموعة أو منع غيره أهم من السعر
@@ -31,12 +31,7 @@ export function botWantsBuy(s: GameState, pid: number, tileIdx: number): boolean
   return p.cash >= price;
 }
 
-export function botAuctionCap(s: GameState, pid: number, tileIdx: number): number {
-  const p = s.players[pid];
-  return Math.min(p.cash - 100, Math.round(botValuation(s, pid, tileIdx) * 0.95));
-}
-
-// البوت يبني لو معاه مجموعة كاملة وفلوس زيادة، ويرهن الأقل قيمة لو مزنوق
+// البوت يبني لو معاه مجموعة كاملة وفلوس زيادة
 export function botDevelop(s: GameState, pid: number) {
   const p = s.players[pid];
   let guard = 0;
@@ -49,14 +44,16 @@ export function botDevelop(s: GameState, pid: number) {
   }
 }
 
-export function botRaiseCash(s: GameState, pid: number) {
+// البوت المزنوق بيبيع بيوت عشان يغطي الدين (مفيش رهن)
+export function botSellHouses(s: GameState, pid: number) {
   const p = s.players[pid];
-  const candidates = ownedBy(s, pid)
-    .filter(({ i }) => !s.props[i].mortgaged && s.props[i].houses === 0)
-    .sort((a, b) => (a.t.price ?? 0) - (b.t.price ?? 0));
-  for (const { i } of candidates) {
-    if (p.cash >= 0) break;
-    mortgage(s, pid, i);
+  let guard = 0;
+  while (p.cash < 0 && guard++ < 20) {
+    const target = ownedBy(s, pid)
+      .filter(({ i }) => s.props[i].houses > 0)
+      .sort((a, b) => s.props[b.i].houses - s.props[a.i].houses)[0];
+    if (!target) break;
+    if (!sellHouse(s, pid, target.i)) break;
   }
 }
 
@@ -64,14 +61,11 @@ export function botAcceptsTrade(s: GameState, offer: TradeOffer): boolean {
   const bot = offer.to;
   const receives = tradeValue(s, offer.giveProps, offer.giveCash, bot);
   const gives = tradeValue(s, offer.getProps, offer.getCash, bot);
-  // مايديش حد إكمال مجموعة بسعر رخيص
   return receives >= gives * 1.05;
 }
 
 export function botBailout(s: GameState, pid: number): number {
-  // بوت غني ممكن ينقذ لو المبلغ صغير
   const need = -s.players[pid].cash + 50;
   const savior = s.players.find((p) => p.bot && p.alive && p.id !== pid && p.cash > need + 700);
   return savior ? savior.id : -1;
 }
-export { ownsFullSet };

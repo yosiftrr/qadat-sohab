@@ -1,17 +1,51 @@
 import { describe, it, expect } from "vitest";
 import {
-  createGame, DEFAULT_SETTINGS, rentOf, buy, mortgage, unmortgage, mortgageValue,
-  unmortgageCost, canBuild, build, pay, declareBankrupt, bailOut, resolveLanding,
-  declineBuy, placeBid, closeAuction, executeTrade,
+  createGame, STARTING_CASH, rentOf, buy, canBuild, build, pay, declareBankrupt,
+  bailOut, resolveLanding, declineBuy, executeTrade, nextTurn, cur,
 } from "./engine";
-import { botAcceptsTrade } from "./bots";
+import { botAcceptsTrade, botWantsBuy, botDevelop, botSellHouses } from "./bots";
 
-const mk = (settings = {}) =>
+const mk = () =>
   createGame(
-    [{ name: "أ", bot: false }, { name: "ب", bot: true }, { name: "ج", bot: true }],
-    { ...DEFAULT_SETTINGS, randomizeOrder: false, ...settings },
+    [
+      { name: "أ", bot: false, key: "a" },
+      { name: "ب", bot: true, key: "bot-0" },
+      { name: "ج", bot: true, key: "bot-1" },
+    ],
+    Math.random,
+    false,
   );
 // indices: 6 Alexandria,7 Giza,9 Cairo (EG) · 5/15/25/35 airports · 12/27 utilities
+
+describe("fixed normal rules", () => {
+  it("starting cash is fixed at $2,000", () => {
+    const s = mk();
+    expect(STARTING_CASH).toBe(2000);
+    expect(s.players.every((p) => p.cash === 2000)).toBe(true);
+  });
+  it("declining a buy just passes, no auction", () => {
+    const s = mk();
+    s.players[0].pos = 9;
+    declineBuy(s, 0);
+    expect(s.props[9].owner).toBe(-1);
+    expect(s.phase).toBe("roll");
+  });
+  it("full set does NOT double base rent", () => {
+    const s = mk();
+    buy(s, 0, 6); buy(s, 0, 7); buy(s, 0, 9);
+    expect(rentOf(s, 9, 7)).toBe(8);
+  });
+  it("vacation only skips a turn, taxes do not collect anywhere", () => {
+    const s = mk();
+    s.players[0].pos = 38;
+    resolveLanding(s, 0, 7);
+    expect(s.players[0].cash).toBe(1925);
+    s.players[0].pos = 20;
+    resolveLanding(s, 0, 7);
+    expect(s.players[0].cash).toBe(1925);
+    expect(s.players[0].skip).toBe(1);
+  });
+});
 
 describe("rent", () => {
   it("airport rent scales 25/50/100/200", () => {
@@ -24,14 +58,6 @@ describe("rent", () => {
     const s = mk();
     buy(s, 0, 12); expect(rentOf(s, 12, 9)).toBe(36);
     buy(s, 0, 27); expect(rentOf(s, 12, 9)).toBe(90);
-  });
-  it("full set doubles base rent when setting on, not when off", () => {
-    const s = mk();
-    buy(s, 0, 6); buy(s, 0, 7); buy(s, 0, 9);
-    expect(rentOf(s, 9, 7)).toBe(16);
-    const s2 = mk({ doubleRentFullSet: false });
-    buy(s2, 0, 6); buy(s2, 0, 7); buy(s2, 0, 9);
-    expect(rentOf(s2, 9, 7)).toBe(8);
   });
   it("owner in prison still collects rent", () => {
     const s = mk();
@@ -57,25 +83,10 @@ describe("building", () => {
     expect(canBuild(s, 0, 9)).toBe(false);
     buy(s, 0, 6); buy(s, 0, 7);
     expect(build(s, 0, 9)).toBe(true);
-    expect(canBuild(s, 0, 9)).toBe(false); // even build: others first
+    expect(canBuild(s, 0, 9)).toBe(false);
     expect(build(s, 0, 6)).toBe(true);
     expect(build(s, 0, 7)).toBe(true);
     expect(canBuild(s, 0, 9)).toBe(true);
-  });
-});
-
-describe("mortgage", () => {
-  it("half price, unmortgage at 110%, no rent while mortgaged", () => {
-    const s = mk();
-    buy(s, 0, 9);
-    const cash = s.players[0].cash;
-    expect(mortgageValue(9)).toBe(60);
-    expect(mortgage(s, 0, 9)).toBe(true);
-    expect(s.players[0].cash).toBe(cash + 60);
-    expect(rentOf(s, 9, 7)).toBe(0);
-    expect(unmortgageCost(9)).toBe(66);
-    expect(unmortgage(s, 0, 9)).toBe(true);
-    expect(s.players[0].cash).toBe(cash - 6);
   });
 });
 
@@ -88,6 +99,14 @@ describe("debt, bailout, bankruptcy", () => {
     expect(bailOut(s, 0, 1)).toBe(true);
     expect(s.players[1].cash).toBe(50);
     expect(s.phase).toBe("roll");
+  });
+  it("bot sells houses to cover debt instead of mortgage", () => {
+    const s = mk();
+    buy(s, 1, 6); buy(s, 1, 7); buy(s, 1, 9);
+    build(s, 1, 9); build(s, 1, 6);
+    s.players[1].cash = -40;
+    botSellHouses(s, 1);
+    expect(s.players[1].cash).toBeGreaterThanOrEqual(0);
   });
   it("bankruptcy transfers properties to creditor and last standing wins", () => {
     const s = mk();
@@ -105,22 +124,12 @@ describe("debt, bailout, bankruptcy", () => {
   });
 });
 
-describe("auction & trade", () => {
-  it("declining starts auction, highest bid wins", () => {
-    const s = mk();
-    s.players[0].pos = 9;
-    expect(declineBuy(s, 0)).toBe("auction");
-    expect(placeBid(s, 1, 50)).toBe(true);
-    expect(placeBid(s, 2, 40)).toBe(false);
-    expect(placeBid(s, 2, 90)).toBe(true);
-    closeAuction(s);
-    expect(s.props[9].owner).toBe(2);
-  });
+describe("trade", () => {
   it("trade swaps cash and properties; bot rejects bad deal", () => {
     const s = mk();
     buy(s, 0, 6); buy(s, 1, 9);
     const offer = { from: 0, to: 1, giveCash: 0, getCash: 0, giveProps: [6], getProps: [9] };
-    expect(botAcceptsTrade(s, offer)).toBe(false); // 100 for 120
+    expect(botAcceptsTrade(s, offer)).toBe(false);
     expect(executeTrade(s, { ...offer, giveCash: 60 })).toBe(true);
     expect(s.props[6].owner).toBe(1);
     expect(s.props[9].owner).toBe(0);
@@ -128,22 +137,6 @@ describe("auction & trade", () => {
 });
 
 describe("landing rules", () => {
-  it("vacation collects pot and skips a turn", () => {
-    const s = mk();
-    s.vacationPot = 145;
-    s.players[0].pos = 20;
-    resolveLanding(s, 0, 7);
-    expect(s.players[0].cash).toBe(2000 + 145);
-    expect(s.players[0].skip).toBe(1);
-    expect(s.vacationPot).toBe(0);
-  });
-  it("tax goes to vacation pot when setting on", () => {
-    const s = mk();
-    s.players[0].pos = 38;
-    resolveLanding(s, 0, 7);
-    expect(s.vacationPot).toBe(75);
-    expect(s.players[0].cash).toBe(1925);
-  });
   it("go to prison tile sends to prison", () => {
     const s = mk();
     s.players[0].pos = 30;
@@ -153,17 +146,13 @@ describe("landing rules", () => {
   });
 });
 
-import { nextTurn, cur } from "./engine";
-import { botWantsBuy, botDevelop, botRaiseCash } from "./bots";
-import { declineBuy as decline2, closeAuction as close2 } from "./engine";
-
 describe("full bot game simulation", () => {
   it("plays 400 turns without crashing and money moves", () => {
     let seed = 42;
     const rng = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
     const s = createGame(
-      [{ name: "أ", bot: true }, { name: "ب", bot: true }, { name: "ج", bot: true }, { name: "د", bot: true }],
-      { ...DEFAULT_SETTINGS, randomizeOrder: false },
+      [0, 1, 2, 3].map((i) => ({ name: `بوت${i}`, bot: true, key: `bot-${i}` })),
+      rng, false,
     );
     for (let turnN = 0; turnN < 400 && s.phase !== "over"; turnN++) {
       const p = cur(s);
@@ -180,15 +169,10 @@ describe("full bot game simulation", () => {
       const res = resolveLanding(s, p.id, d1 + d2, rng);
       if (res === "buyPrompt") {
         if (botWantsBuy(s, p.id, p.pos)) buy(s, p.id, p.pos);
-        else if (decline2(s, p.id) === "auction") {
-          // أعلى بوت يزايد مرة واحدة
-          const bidder = s.players.find((x) => x.alive && x.id !== p.id && x.cash > 120);
-          if (bidder) placeBid(s, bidder.id, 80);
-          close2(s);
-        }
+        else declineBuy(s, p.id);
       }
       if (s.phase === "debt") {
-        botRaiseCash(s, p.id);
+        botSellHouses(s, p.id);
         if (p.cash < 0) declareBankrupt(s, p.id);
         else s.phase = "roll";
       }

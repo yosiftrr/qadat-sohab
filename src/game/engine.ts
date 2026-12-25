@@ -1,72 +1,59 @@
 import { TILES, SETS, POS, AIRPORT_RENT, HOUSE_MULT, type SetId } from "./board";
 
-export interface Settings {
-  privateRoom: boolean;
-  botsFill: boolean;
-  doubleRentFullSet: boolean;
-  vacationCash: boolean;
-  auction: boolean;
-  mortgage: boolean;
-  evenBuild: boolean;
-  startingCash: number;
-  randomizeOrder: boolean;
-  maxPlayers: number;
-}
-export const DEFAULT_SETTINGS: Settings = {
-  privateRoom: true, botsFill: true, doubleRentFullSet: true, vacationCash: true,
-  auction: true, mortgage: true, evenBuild: true, startingCash: 2000,
-  randomizeOrder: true, maxPlayers: 4,
-};
+// قواعد ثابتة زي اللعبة العادية: مفيش إعدادات.
+// مفيش مزاد (الرفض = تعدي)، مفيش رهن، مفيش إيجار مضاعف عند إكمال المجموعة،
+// الإجازة = ضياع دور بس، بناء متساوي، فلوس البداية $2,000.
+export const STARTING_CASH = 2000;
 
 export interface Player {
-  id: number; name: string; color: string; bot: boolean;
+  id: number; key: string; name: string; color: string; bot: boolean;
   cash: number; pos: number; alive: boolean; prison: number; skip: number; disconnected: boolean;
 }
-export interface PropState { owner: number; houses: number; mortgaged: boolean }
-export type Phase = "roll" | "buy" | "auction" | "debt" | "over";
+export interface PropState { owner: number; houses: number }
+export type Phase = "roll" | "buy" | "debt" | "over";
 
-export interface Auction { tile: number; bid: number; leader: number; endsAt: number }
 export interface TradeOffer {
   from: number; to: number; giveCash: number; getCash: number; giveProps: number[]; getProps: number[];
 }
 
 export interface GameState {
-  settings: Settings;
   players: Player[];
   props: PropState[];
   turn: number;
   phase: Phase;
   doubles: number;
   lastDice: [number, number];
-  vacationPot: number;
-  auction: Auction | null;
   debtTo: number; // creditor player id or -1 bank
   winner: number;
   log: string[];
 }
 
-export const PLAYER_COLORS = ["#FF6B57", "#00B8A9", "#FFC312", "#7C6BD9", "#3DDC97"];
-export const BOT_NAMES = ["عمر", "كريم", "نور", "سارة", "حسن"];
+export const PLAYER_COLORS = ["#FF6B57", "#00B8A9", "#FFC312", "#7C6BD9"];
+export const BOT_NAMES = ["عمر", "كريم", "نور", "سارة"];
 
-export function createGame(names: { name: string; bot: boolean }[], settings: Settings, rng = Math.random): GameState {
-  const order = names.map((_, i) => i);
-  if (settings.randomizeOrder) {
+export function createGame(
+  seats: { name: string; bot: boolean; key: string }[],
+  rng = Math.random,
+  shuffle = true,
+): GameState {
+  const order = seats.map((_, i) => i);
+  if (shuffle) {
     for (let i = order.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));
       [order[i], order[j]] = [order[j], order[i]];
     }
   }
   const players: Player[] = order.map((src, id) => ({
-    id, name: names[src].name, bot: names[src].bot,
+    id, key: seats[src].key, name: seats[src].name, bot: seats[src].bot,
     color: PLAYER_COLORS[src % PLAYER_COLORS.length],
-    cash: settings.startingCash, pos: 0, alive: true, prison: 0, skip: 0, disconnected: false,
+    cash: STARTING_CASH, pos: 0, alive: true, prison: 0, skip: 0, disconnected: false,
   }));
   return {
-    settings, players,
-    props: TILES.map(() => ({ owner: -1, houses: 0, mortgaged: false })),
-    turn: 0, phase: "roll", doubles: 0, lastDice: [5, 3], vacationPot: 0,
-    auction: null, debtTo: -1, winner: -1,
-    log: [`اللعبة بدأت، كل واحد معاه $${settings.startingCash.toLocaleString()}`],
+    players,
+    props: TILES.map(() => ({ owner: -1, houses: 0 })),
+    turn: 0, phase: "roll", doubles: 0, lastDice: [5, 3],
+    debtTo: -1, winner: -1,
+    log: [`اللعبة بدأت، كل واحد معاه $${STARTING_CASH.toLocaleString()}`],
   };
 }
 
@@ -81,7 +68,7 @@ export const ownsFullSet = (s: GameState, pid: number, set: SetId) =>
 
 export function rentOf(s: GameState, tileIdx: number, diceTotal: number): number {
   const t = TILES[tileIdx], p = s.props[tileIdx];
-  if (p.owner < 0 || p.mortgaged) return 0;
+  if (p.owner < 0) return 0;
   if (t.kind === "airport") {
     const n = TILES.filter((x, i) => x.kind === "airport" && s.props[i].owner === p.owner).length;
     return AIRPORT_RENT[n];
@@ -92,27 +79,22 @@ export function rentOf(s: GameState, tileIdx: number, diceTotal: number): number
   }
   if (!t.rent || !t.set) return 0;
   if (p.houses > 0) return t.rent * HOUSE_MULT[p.houses - 1];
-  if (s.settings.doubleRentFullSet && ownsFullSet(s, p.owner, t.set)) return t.rent * 2;
-  return t.rent;
+  return t.rent; // مفيش إيجار مضاعف عند إكمال المجموعة
 }
 
 export const buildCost = (tileIdx: number) => {
   const set = TILES[tileIdx].set;
   return set ? SETS[set].buildCost : 0;
 };
-export const mortgageValue = (tileIdx: number) => Math.floor((TILES[tileIdx].price ?? 0) / 2);
-export const unmortgageCost = (tileIdx: number) => Math.ceil(mortgageValue(tileIdx) * 1.1);
 
 export function canBuild(s: GameState, pid: number, tileIdx: number): boolean {
   const t = TILES[tileIdx], p = s.props[tileIdx];
-  if (!t.set || p.owner !== pid || p.houses >= 5 || p.mortgaged) return false;
+  if (!t.set || p.owner !== pid || p.houses >= 5) return false;
   if (!ownsFullSet(s, pid, t.set)) return false;
   if (s.players[pid].cash < buildCost(tileIdx)) return false;
-  if (s.settings.evenBuild) {
-    const min = Math.min(...setTiles(t.set).map(({ i }) => s.props[i].houses));
-    if (p.houses > min) return false;
-  }
-  return true;
+  // بناء متساوي دايمًا
+  const min = Math.min(...setTiles(t.set).map(({ i }) => s.props[i].houses));
+  return p.houses <= min;
 }
 export function build(s: GameState, pid: number, tileIdx: number): boolean {
   if (!canBuild(s, pid, tileIdx)) return false;
@@ -129,25 +111,9 @@ export function sellHouse(s: GameState, pid: number, tileIdx: number): boolean {
   log(s, `${s.players[pid].name} باع بيت في ${TILES[tileIdx].name}`);
   return true;
 }
-export function mortgage(s: GameState, pid: number, tileIdx: number): boolean {
-  const p = s.props[tileIdx];
-  if (!s.settings.mortgage || p.owner !== pid || p.mortgaged || p.houses > 0) return false;
-  p.mortgaged = true;
-  s.players[pid].cash += mortgageValue(tileIdx);
-  log(s, `${s.players[pid].name} رهن ${TILES[tileIdx].name} وخد $${mortgageValue(tileIdx)}`);
-  return true;
-}
-export function unmortgage(s: GameState, pid: number, tileIdx: number): boolean {
-  const p = s.props[tileIdx], cost = unmortgageCost(tileIdx);
-  if (p.owner !== pid || !p.mortgaged || s.players[pid].cash < cost) return false;
-  p.mortgaged = false;
-  s.players[pid].cash -= cost;
-  log(s, `${s.players[pid].name} فك رهن ${TILES[tileIdx].name} بـ $${cost}`);
-  return true;
-}
 
-export function buy(s: GameState, pid: number, tileIdx: number, price = TILES[tileIdx].price ?? 0): boolean {
-  const p = s.players[pid];
+export function buy(s: GameState, pid: number, tileIdx: number): boolean {
+  const p = s.players[pid], price = TILES[tileIdx].price ?? 0;
   if (s.props[tileIdx].owner >= 0 || p.cash < price) return false;
   p.cash -= price;
   s.props[tileIdx].owner = pid;
@@ -155,7 +121,7 @@ export function buy(s: GameState, pid: number, tileIdx: number, price = TILES[ti
   return true;
 }
 
-// دفع مبلغ؛ لو الفلوس بقت سالبة بيدخل مرحلة الدين (إنقاذ/رهن/إفلاس)
+// دفع مبلغ؛ لو الفلوس بقت سالبة بيدخل مرحلة الدين (إنقاذ أو إفلاس، مفيش رهن)
 export function pay(s: GameState, pid: number, amount: number, to: number, why: string) {
   if (amount <= 0) return;
   s.players[pid].cash -= amount;
@@ -170,7 +136,7 @@ export function pay(s: GameState, pid: number, amount: number, to: number, why: 
 
 export function bailOut(s: GameState, savior: number, pid: number): boolean {
   const need = -s.players[pid].cash + 50;
-  if (s.players[savior].cash < need) return false;
+  if (savior === pid || s.players[savior].cash < need) return false;
   s.players[savior].cash -= need;
   s.players[pid].cash += need;
   log(s, `${s.players[savior].name} أنقذ ${s.players[pid].name} واداله $${need}`);
@@ -185,7 +151,6 @@ export function declareBankrupt(s: GameState, pid: number) {
     if (pr.owner === pid) {
       pr.owner = s.debtTo >= 0 && s.players[s.debtTo].alive ? s.debtTo : -1;
       pr.houses = 0;
-      if (pr.owner === -1) pr.mortgaged = false;
     }
   });
   log(s, `${p.name} فلس وطلع من اللعبة`);
@@ -229,8 +194,8 @@ export function drawCard(s: GameState, pid: number, kind: "treasure" | "surprise
   return card;
 }
 
-// نتيجة الوقوف على خانة بعد الحركة. بترجع إيه المطلوب من الواجهة.
-export type LandResult = "end" | "buyPrompt" | "auction" | "debt";
+// نتيجة الوقوف على خانة بعد الحركة
+export type LandResult = "end" | "buyPrompt" | "debt";
 export function resolveLanding(s: GameState, pid: number, diceTotal: number, rng = Math.random): LandResult {
   const p = s.players[pid], t = TILES[p.pos], pr = s.props[p.pos];
   if (p.pos === POS.goPrison) {
@@ -239,25 +204,18 @@ export function resolveLanding(s: GameState, pid: number, diceTotal: number, rng
     return "end";
   }
   if (p.pos === POS.vacation) {
-    if (s.settings.vacationCash && s.vacationPot > 0) {
-      p.cash += s.vacationPot;
-      log(s, `${p.name} خد فلوس الإجازة $${s.vacationPot}`);
-      s.vacationPot = 0;
-    }
     p.skip = 1;
     log(s, `${p.name} في إجازة، هيضيع دور`);
     return "end";
   }
   if (t.kind === "tax") {
     const amount = t.taxPercent ? Math.round(Math.max(p.cash, 0) * t.taxPercent / 100) : (t.taxFlat ?? 0);
-    if (s.settings.vacationCash) s.vacationPot += amount;
     pay(s, pid, amount, -1, "ضريبة");
     return (s.phase as Phase) === "debt" ? "debt" : "end";
   }
   if (t.kind === "treasure" || t.kind === "surprise") {
     drawCard(s, pid, t.kind, rng);
     if ((s.phase as Phase) === "debt") return "debt";
-    // كارت حرّكه لخانة تانية؟ نحل الخانة الجديدة مرة واحدة
     if (TILES[p.pos].price && s.props[p.pos].owner === -1) return "buyPrompt";
     if (TILES[p.pos].price && s.props[p.pos].owner >= 0 && s.props[p.pos].owner !== pid) {
       pay(s, pid, rentOf(s, p.pos, diceTotal), s.props[p.pos].owner, `إيجار في ${TILES[p.pos].name}`);
@@ -274,32 +232,9 @@ export function resolveLanding(s: GameState, pid: number, diceTotal: number, rng
   return "end";
 }
 
-export function declineBuy(s: GameState, pid: number): LandResult {
-  const tile = s.players[pid].pos;
-  log(s, `${s.players[pid].name} عدّى ${TILES[tile].name}`);
-  if (s.settings.auction) {
-    s.auction = { tile, bid: 0, leader: -1, endsAt: Date.now() + 10000 };
-    s.phase = "auction";
-    log(s, `مزاد على ${TILES[tile].name} بدأ`);
-    return "auction";
-  }
-  return "end";
-}
-export function placeBid(s: GameState, pid: number, amount: number): boolean {
-  const a = s.auction;
-  if (!a || amount <= a.bid || s.players[pid].cash < amount || !s.players[pid].alive) return false;
-  a.bid = amount; a.leader = pid;
-  a.endsAt = Math.max(a.endsAt, Date.now() + 3000);
-  log(s, `${s.players[pid].name} زايد بـ $${amount}`);
-  return true;
-}
-export function closeAuction(s: GameState) {
-  const a = s.auction;
-  if (!a) return;
-  if (a.leader >= 0) buy(s, a.leader, a.tile, a.bid);
-  else log(s, `محدش اشترى ${TILES[a.tile].name} في المزاد`);
-  s.auction = null;
-  if (s.phase === "auction") s.phase = "roll";
+// الرفض = تعدي على طول، مفيش مزاد
+export function declineBuy(s: GameState, pid: number) {
+  log(s, `${s.players[pid].name} عدّى ${TILES[s.players[pid].pos].name}`);
 }
 
 export function tradeValue(s: GameState, props: number[], cash: number, forPlayer: number): number {
@@ -310,10 +245,9 @@ export function tradeValue(s: GameState, props: number[], cash: number, forPlaye
     if (t.set) {
       const mine = setTiles(t.set).filter(({ i: j }) => s.props[j].owner === forPlayer).length;
       const total = setTiles(t.set).length;
-      if (mine === total - 1) pv *= 1.9; // بيكمل المجموعة
+      if (mine === total - 1) pv *= 1.9;
       else if (mine > 0) pv *= 1.3;
     }
-    if (s.props[i].mortgaged) pv *= 0.55;
     v += pv;
   }
   return v;
@@ -336,9 +270,4 @@ export function nextTurn(s: GameState) {
   s.doubles = 0;
   do { s.turn = (s.turn + 1) % s.players.length; } while (!s.players[s.turn].alive);
   s.phase = "roll";
-}
-
-export function netWorth(s: GameState, pid: number): number {
-  return s.players[pid].cash + ownedBy(s, pid).reduce((sum, { t, i }) =>
-    sum + (s.props[i].mortgaged ? mortgageValue(i) : (t.price ?? 0)) + s.props[i].houses * buildCost(i), 0);
 }
