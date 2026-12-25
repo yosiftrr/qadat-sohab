@@ -219,7 +219,8 @@ export default function App() {
   );
   const [capacity, setCapacity] = useState<2 | 3 | 4>(4);
   const [botsEnabled, setBotsEnabled] = useState(false);
-  const [joinCode, setJoinCode] = useState(normalizeCode(new URLSearchParams(location.search).get("room") ?? ""));
+  const inviteCode = normalizeCode(new URLSearchParams(location.search).get("room") ?? "");
+  const [joinCode, setJoinCode] = useState(inviteCode);
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [error, setError] = useState("");
   const [connecting, setConnecting] = useState(false);
@@ -233,6 +234,15 @@ export default function App() {
   const screenRef = useRef<HTMLDivElement>(null);
 
   const screen = !snap ? "home" : snap.room.phase === "waiting" ? "waiting" : "game";
+  // لينك الدعوة: يدخل الأوضة على طول من غير ما يكتب الكود
+  const autoJoined = useRef(false);
+  useEffect(() => {
+    if (inviteCode && name.trim() && !autoJoined.current) {
+      autoJoined.current = true;
+      joinRoomPeer(inviteCode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // انتقال ناعم بين الشاشات
   useEffect(() => {
     if (screenRef.current && !reducedMotion()) {
@@ -727,11 +737,19 @@ export default function App() {
         </header>
         <main className="lobby">
           <section className="panel">
-            <h2>العب مع صحابك أونلاين</h2>
+            <h2>{inviteCode ? "صاحبك عازمك على قعدة" : "العب مع صحابك أونلاين"}</h2>
             <label className="field">اسمك
               <input value={name} placeholder="اكتب اسمك" maxLength={20}
                 onChange={(e) => setName(e.target.value)} />
             </label>
+            {inviteCode ? (
+              <>
+                <button className="bigBtn" disabled={connecting} onClick={() => joinRoomPeer(inviteCode)}>
+                  {connecting ? "بندخلك الأوضة..." : "ادخل الأوضة على طول"}
+                </button>
+                <p className="note">ده لينك دعوة، هتخش الأوضة على طول من غير كود.</p>
+              </>
+            ) : (<>
             <div className="choiceRow">
               <button className={`choiceBtn ${choice === "create" ? "sel" : ""}`}
                 onClick={() => setChoice("create")}>اعمل أوضة</button>
@@ -773,6 +791,7 @@ export default function App() {
                 </button>
               </>
             )}
+            </>)}
             {error && <p className="errorNote">{error}</p>}
           </section>
         </main>
