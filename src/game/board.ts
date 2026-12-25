@@ -12,14 +12,14 @@ export interface TileDef {
 }
 
 export const SETS: Record<SetId, { label: string; color: string; flag: string[]; vertical?: boolean; buildCost: number }> = {
-  BR: { label: "البرازيل", color: "#8A5A2B", flag: ["#009739", "#FEDD00", "#012169"], buildCost: 50 },
-  EG: { label: "مصر", color: "#2E86AB", flag: ["#CE1126", "#FFFFFF", "#000000"], buildCost: 50 },
-  IT: { label: "إيطاليا", color: "#E5989B", flag: ["#009246", "#FFFFFF", "#CE2B37"], vertical: true, buildCost: 100 },
-  DE: { label: "ألمانيا", color: "#F4A259", flag: ["#000000", "#DD0000", "#FFCE00"], buildCost: 100 },
-  CN: { label: "الصين", color: "#D64545", flag: ["#DE2910", "#FFDE00"], buildCost: 150 },
-  FR: { label: "فرنسا", color: "#F2D16B", flag: ["#0055A4", "#FFFFFF", "#EF4135"], vertical: true, buildCost: 150 },
-  UK: { label: "بريطانيا", color: "#5FA85F", flag: ["#012169", "#FFFFFF", "#C8102E"], buildCost: 200 },
-  US: { label: "أمريكا", color: "#3E6FB0", flag: ["#B22234", "#FFFFFF", "#3C3B6E"], buildCost: 200 },
+  BR: { label: "البرازيل", color: "#77604A", flag: ["#009739", "#FEDD00", "#012169"], buildCost: 50 },
+  EG: { label: "مصر", color: "#46687A", flag: ["#CE1126", "#FFFFFF", "#000000"], buildCost: 50 },
+  IT: { label: "إيطاليا", color: "#8A6A70", flag: ["#009246", "#FFFFFF", "#CE2B37"], vertical: true, buildCost: 100 },
+  DE: { label: "ألمانيا", color: "#96714E", flag: ["#000000", "#DD0000", "#FFCE00"], buildCost: 100 },
+  CN: { label: "الصين", color: "#8A4E4E", flag: ["#DE2910", "#FFDE00"], buildCost: 150 },
+  FR: { label: "فرنسا", color: "#8F8558", flag: ["#0055A4", "#FFFFFF", "#EF4135"], vertical: true, buildCost: 150 },
+  UK: { label: "بريطانيا", color: "#5C7260", flag: ["#012169", "#FFFFFF", "#C8102E"], buildCost: 200 },
+  US: { label: "أمريكا", color: "#4E6482", flag: ["#B22234", "#FFFFFF", "#3C3B6E"], buildCost: 200 },
 };
 
 const city = (name: string, price: number, set: SetId, rent: number): TileDef => ({ name, kind: "city", price, set, rent });

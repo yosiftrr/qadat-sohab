@@ -6,9 +6,9 @@ import { TILES, SETS, tileRC } from "./game/board";
 import {
   type GameState, type TradeOffer, BOT_NAMES, STARTING_CASH,
   createGame, clone, cur, ownedBy, rentOf, buildCost, canBuild, build, sellHouse,
-  buy, resolveLanding, declineBuy, executeTrade, bailOut, declareBankrupt, nextTurn, log, nextRentOf,
+  buy, resolveLanding, declineBuy, executeTrade, bailOut, declareBankrupt, nextTurn, log, nextRentOf, sellProperty, sellValue, PLAYER_COLORS,
 } from "./game/engine";
-import { botWantsBuy, botDevelop, botSellHouses, botAcceptsTrade, botBailout } from "./game/bots";
+import { botWantsBuy, botDevelop, botSellAssets, botAcceptsTrade, botBailout } from "./game/bots";
 import {
   type RoomState, type Snapshot, type ClientAction, type ClientMessage, type HostMessage,
   makeRoomCode, peerIdForCode, normalizeCode, createRoom, joinRoom, setConnected,
@@ -137,8 +137,9 @@ const PlayerCard = memo(function PlayerCard({ p, active, propsCount, isMe }: {
     }
   }, [active]);
   return (
-    <div ref={ref} id={`player-${p.id}`} className={`player ${active ? "active" : ""}`} style={{ opacity: p.alive ? 1 : 0.4 }}>
-      <span className="avatar" style={{ background: p.color }}><i /><i /></span>
+    <div ref={ref} id={`player-${p.id}`} className={`player ${active ? "active" : ""}`}
+      style={{ opacity: p.alive ? 1 : 0.4, borderInlineStart: `6px solid ${p.color}`, ["--pc" as string]: p.color }}>
+      <span className="avatar" style={{ background: p.color, boxShadow: `0 0 0 3px #0A2126, 0 0 0 5px ${p.color}` }}><i /><i /></span>
       <span className="pinfo">
         <span className="pname">{p.name}{isMe ? " (انت)" : ""}{p.prison ? " · في السجن" : ""}
           {p.disconnected && <span className="disc">disconnected · غير متصل</span>}</span>
@@ -303,7 +304,7 @@ export default function App() {
     const prev = prevProps.current;
     prevProps.current = g.props.map((p) => ({ ...p }));
     if (!prev) return;
-    // احتفال إكمال مجموعة كاملة (شراء أو تريد)
+    // احتفال إكمال مجموعة كاملة (شراء أو ديل)
     for (const setId of Object.keys(SETS) as (keyof typeof SETS)[]) {
       const idxs = TILES.map((t, i) => (t.set === setId ? i : -1)).filter((i) => i >= 0);
       const afterOwner = g.props[idxs[0]].owner;
@@ -343,6 +344,11 @@ export default function App() {
     for (let i = 0; i < g.props.length; i++) {
       const before = prev[i], after = g.props[i];
       if (before.owner === after.owner && before.houses === after.houses) continue;
+      if (before.owner >= 0 && after.owner === -1) {
+        const seller = g.players[before.owner];
+        setBanner({ text: `${seller.name} باع ${TILES[i].name} للبنك`, color: seller.color, key: Date.now() });
+        break;
+      }
       const owner = after.owner >= 0 ? g.players[after.owner] : null;
       if (!owner) continue;
       const bought = before.owner === -1 && after.owner >= 0;
@@ -382,6 +388,15 @@ export default function App() {
       break;
     }
   }, [snap?.game]); // eslint-disable-line
+  const prevLogTop = useRef("");
+  useEffect(() => {
+    const top = snap?.game?.log[0] ?? "";
+    if (top && top !== prevLogTop.current && (top.includes("عملوا ديل") || top.includes("رفض الديل"))) {
+      const actor = snap!.game!.players.find((p) => top.startsWith(p.name));
+      setBanner({ text: top, color: actor?.color ?? "#FFC24B", key: Date.now() });
+    }
+    prevLogTop.current = top;
+  }, [snap?.game?.log]); // eslint-disable-line
   useEffect(() => {
     if (!banner) return;
     const t = setTimeout(() => setBanner(null), banner.big ? 3400 : 2600);
@@ -455,7 +470,7 @@ export default function App() {
     const p = cur(g);
     if (p.bot) { const gg = clone(g); botDevelop(gg, p.id); h.game = gg; }
     if (!h.pendingDouble && p.alive) {
-      // مرحلة إنهاء اللعب: يقدر يطوّر/يتريد وبعدين يدوس انهي اللعب
+      // مرحلة إنهاء اللعب: يقدر يطوّر/يديل وبعدين يدوس انهي اللعب
       const gg = clone(h.game!); gg.phase = "end"; h.game = gg;
       broadcast();
       if (p.bot) {
@@ -485,7 +500,7 @@ export default function App() {
       if (!debtor) return;
       if (debtor.bot) {
         const g = clone(h.game);
-        botSellHouses(g, debtor.id);
+        botSellAssets(g, debtor.id);
         if (g.players[debtor.id].cash >= 0) { h.game = g; broadcast(); afterAction(h); return; }
         declareBankrupt(g, debtor.id); h.game = g;
         if (g.phase === "over") broadcast(); else endTurn(h);
@@ -651,12 +666,16 @@ export default function App() {
         afterAction(h);
         return;
       }
-      case "build": case "sellHouse": {
+      case "build": case "sellHouse": case "sellProperty": {
         if (!h.game || !actor) return;
         const g = clone(h.game);
         if (action.kind === "build") build(g, actor.id, action.tile);
-        else sellHouse(g, actor.id, action.tile);
+        else if (action.kind === "sellHouse") sellHouse(g, actor.id, action.tile);
+        else sellProperty(g, actor.id, action.tile);
         h.game = g; broadcast();
+        if (action.kind === "sellProperty" && g.phase === "end" && h.game.phase === "end") {
+          // طلع من الدين بالبيع، يكمل مرحلة إنهاء اللعب
+        }
         return;
       }
       case "tradeOffer": {
@@ -670,7 +689,7 @@ export default function App() {
             if (!h.game || h.offer !== offer) return;
             const g = clone(h.game);
             if (botAcceptsTrade(g, offer)) executeTrade(g, offer);
-            else log(g, `${target.name} رفض التريد`);
+            else log(g, `${target.name} رفض الديل`);
             h.offer = null; h.game = g; broadcast();
           }, 500);
         }
@@ -680,7 +699,7 @@ export default function App() {
         if (!h.game || !actor || !h.offer || h.offer.to !== actor.id) return;
         const g = clone(h.game);
         if (action.accept) executeTrade(g, h.offer);
-        else log(g, `${actor.name} رفض التريد`);
+        else log(g, `${actor.name} رفض الديل`);
         h.offer = null; h.game = g; broadcast();
         return;
       }
@@ -948,9 +967,9 @@ export default function App() {
             <div className="roomCode" dir="ltr">{room.code}</div>
             <button className="pill" onClick={copyInvite}>{copied ? "اتنسخ" : "انسخ لينك الدعوة"}</button>
             <div className="waitList">
-              {room.members.map((m) => (
+              {room.members.map((m, mi) => (
                 <div key={m.key} className="waitRow">
-                  <span className="avatar sm" style={{ background: m.admin ? "var(--mint)" : "var(--amber)" }}><i /><i /></span>
+                  <span className="avatar sm" style={{ background: PLAYER_COLORS[mi % PLAYER_COLORS.length] }}><i /><i /></span>
                   <b>{m.name}{m.key === myKey ? " (انت)" : ""}</b>
                   {m.admin && <span className="chip">الأدمن</span>}
                   {!m.connected && <span className="disc">disconnected · غير متصل</span>}
@@ -1002,6 +1021,7 @@ export default function App() {
         <div><h1>{GAME_NAME}</h1>
           <div className="sub">أوضة <span dir="ltr">{room.code}</span> · البداية ${STARTING_CASH.toLocaleString()}</div></div>
         <div className="topBtns">
+          {game.phase !== "over" && <button className="pill dealPill" onClick={() => setTradeOpen(true)}>ديل</button>}
           <button className="pill" onClick={copyInvite}>{copied ? "اتنسخ" : "انسخ لينك الدعوة"}</button>
           <button className="pill ghost" onClick={leaveRoom}>اخرج</button>
         </div>
@@ -1014,7 +1034,12 @@ export default function App() {
               if (idx < 0) return <div key={cell} style={{ visibility: "hidden" }} />;
               const t = TILES[idx], pr = game.props[idx];
               return (
-                <button key={cell} id={`tile-${idx}`} className={`tile ${selected === idx && sheetOpen ? "sel" : ""}`}
+                <button key={cell} id={`tile-${idx}`} className={`tile ${selected === idx && sheetOpen ? "sel" : ""} ${pr.owner >= 0 ? "owned" : ""}`}
+                  style={pr.owner >= 0 ? {
+                    background: `linear-gradient(180deg, ${game.players[pr.owner].color}40, ${game.players[pr.owner].color}1F), var(--panel2)`,
+                    borderColor: game.players[pr.owner].color,
+                    boxShadow: `inset 0 0 0 1px ${game.players[pr.owner].color}`,
+                  } : undefined}
                   onClick={() => { setSelected(idx); setSheetOpen(true); }}>
                   {t.set && <span className="band" style={{ background: SETS[t.set].color }} />}
                   {t.set
@@ -1054,7 +1079,6 @@ export default function App() {
               {game.phase === "over" ? `الفايز هو ${game.players[game.winner]?.name}`
                 : myTurn ? "دورك" : `دور ${current.name}`}
             </div>
-            {game.phase !== "over" && <TimerBar endsAt={timer.endsAt} />}
             {myTurn && game.phase === "roll" && (
               <button className="rollBtn centreBtn" onClick={() => dispatch({ kind: "roll" })}>ارمي النرد</button>
             )}
@@ -1069,11 +1093,19 @@ export default function App() {
             {myTurn && game.phase === "end" && (
               <button className="rollBtn centreBtn" onClick={() => { dispatch({ kind: "endTurn" }); setSheetOpen(false); }}>انهي اللعب</button>
             )}
-            <div className="log">{game.log.slice(0, 3).map((l, i) => <div key={`${l}-${i}`}>{l}</div>)}</div>
+            {game.phase !== "over" && <TimerBar endsAt={timer.endsAt} />}
+            <div className="log">{game.log.slice(0, 2).map((l, i) => <div key={`${l}-${i}`}>{l}</div>)}</div>
           </div>
         </section>
 
         <aside>
+          <div className="colorKey" aria-label="ألوان اللاعبين">
+            {game.players.map((p) => (
+              <span key={p.id} className="colorKeyItem" style={{ borderColor: p.color }}>
+                <span className="bannerDot" style={{ background: p.color }} />{p.name.replace("بوت · ", "")}
+              </span>
+            ))}
+          </div>
           <div className="players">
             {game.players.map((p) => (
               <PlayerCard key={p.id} p={p} active={p.id === game.turn && p.alive}
@@ -1081,6 +1113,20 @@ export default function App() {
             ))}
           </div>
 
+          <div className="panel myProps">
+            <h3>بلادي ({ownedBy(game, me.id).length})</h3>
+            {ownedBy(game, me.id).length === 0
+              ? <p className="note">لسه مشتريتش حاجة.</p>
+              : <div className="chips">
+                  {ownedBy(game, me.id).map(({ t, i }) => (
+                    <button key={i} className="chip btn" style={{ borderColor: me.color }}
+                      onClick={() => { setSelected(i); setSheetOpen(true); }}>
+                      {t.name} <b>${t.price}</b>
+                    </button>
+                  ))}
+                </div>}
+            <p className="note">دوس على أي بلد عشان تطوّرها أو تبيعها للبنك بنص سعرها في دورك.</p>
+          </div>
           <div className="panel chat">
             <div className="chatLog">{chat.slice(-4).map((c, i) => <div key={i}>{c}</div>)}</div>
             <div className="chips">
@@ -1113,7 +1159,9 @@ export default function App() {
           showBuy={game.phase === "buy" && myTurn && selected === me.pos}
           onBuy={() => { dispatch({ kind: "buy" }); setSheetOpen(false); }}
           onDecline={() => { dispatch({ kind: "decline" }); setSheetOpen(false); }}
-          myProp={myProp && (game.phase === "roll" || game.phase === "end")}
+          myProp={prop.owner === me.id && myTurn && (game.phase === "roll" || game.phase === "end" || game.phase === "debt")}
+          sellVal={sellValue(game, selected)}
+          onSellProperty={() => { dispatch({ kind: "sellProperty", tile: selected }); setSheetOpen(false); }}
           canBuildHere={myProp && canBuild(game, me.id, selected)}
           onBuild={() => dispatch({ kind: "build", tile: selected })}
           onSell={() => dispatch({ kind: "sellHouse", tile: selected })}
@@ -1128,7 +1176,6 @@ export default function App() {
         <div className="actionBar">
           {myTurn && game.phase === "roll" && <>
             <button className="rollBtn" onClick={() => dispatch({ kind: "roll" })}>ارمي النرد</button>
-            <button className="ghostBtn" onClick={() => setTradeOpen(true)}>تريد</button>
           </>}
           {myTurn && game.phase === "buy" && <>
             <button className="rollBtn" onClick={() => { dispatch({ kind: "buy" }); setSheetOpen(false); }}>
@@ -1137,17 +1184,17 @@ export default function App() {
           </>}
           {myTurn && game.phase === "end" && <>
             <button className="rollBtn" onClick={() => { dispatch({ kind: "endTurn" }); setSheetOpen(false); }}>انهي اللعب</button>
-            <button className="ghostBtn" onClick={() => setTradeOpen(true)}>تريد</button>
           </>}
           {myTurn && game.phase === "debt" && <span className="actionHint">فلوسك خلصت، مستنيين الإنقاذ أو الإفلاس</span>}
           {!myTurn && <>
-            <span className="actionHint">دور {current.name}{current.bot ? "" : "، مستنيينه يلعب"}</span>
+            <span className="actionHint"><span className="bannerDot" style={{ background: current.color }} /> دور {current.name}{current.bot ? "" : "، مستنيينه يلعب"}</span>
             {timer.grant && current.id !== me.id && (
               <button className="grantBtn" onClick={() => dispatch({ kind: "grant" })}>
                 {timer.grant === "disc" ? "اديله دقيقة زيادة عشان يرجع" : "اديله دقيقتين زيادة"}
               </button>
             )}
           </>}
+          <button className="ghostBtn dealBtn" onClick={() => setTradeOpen(true)}>ديل</button>
         </div>
       )}
 
@@ -1169,13 +1216,13 @@ export default function App() {
         </Modal>
       )}
 
-      {tradeOpen && myTurn && (game.phase === "roll" || game.phase === "end") && (
+      {tradeOpen && game.phase !== "over" && (
         <TradeModal game={game} from={me.id} onClose={() => setTradeOpen(false)}
           onSend={(o) => { setTradeOpen(false); dispatch({ kind: "tradeOffer", offer: o }); }} />
       )}
       {offer && offer.to === me.id && (
         <Modal>
-          <h3>عرض تريد من {game.players[offer.from].name}</h3>
+          <h3>عرض ديل من {game.players[offer.from].name}</h3>
           <p>هيديك ${offer.giveCash} و{offer.giveProps.map((i) => TILES[i].name).join("، ") || "من غير بلاد"}،
             وياخد ${offer.getCash} و{offer.getProps.map((i) => TILES[i].name).join("، ") || "من غير بلاد"}.</p>
           <div className="cardBtns">
@@ -1185,7 +1232,7 @@ export default function App() {
         </Modal>
       )}
       {offer && offer.from === me.id && (
-        <div className="toast">بعت عرض التريد، مستنيين {game.players[offer.to].name} يرد...</div>
+        <div className="toast">بعت عرض الديل، مستنيين {game.players[offer.to].name} يرد...</div>
       )}
 
       {game.phase === "over" && (
@@ -1208,6 +1255,7 @@ function TileSheet(props: {
   rentNow: number; rentNext: number; buildC: number; showBuy: boolean;
   onBuy: () => void; onDecline: () => void;
   myProp: boolean; canBuildHere: boolean; onBuild: () => void; onSell: () => void;
+  sellVal: number; onSellProperty: () => void;
   missing: string[]; setLabel: string;
   onClose: () => void;
 }) {
@@ -1220,6 +1268,7 @@ function TileSheet(props: {
   }, []);
   const { tile, prop } = props;
   const isCity = tile.kind === "city";
+  const [confirmSell, setConfirmSell] = useState(false);
   return (
     <div className="tileSheet" ref={ref} role="dialog" aria-label={tile.name}>
       <button className="sheetClose" onClick={props.onClose} aria-label="اقفل">×</button>
@@ -1255,6 +1304,20 @@ function TileSheet(props: {
           <button className="skipBtn" onClick={props.onDecline}>عدّي</button>
         </div>
       )}
+      {props.myProp && tile.price && (
+        confirmSell ? (
+          <div className="cardBtns wrap">
+            <button className="dangerBtn" onClick={props.onSellProperty}>
+              أيوه، بيع {tile.name} للبنك بـ ${props.sellVal}{prop.houses > 0 ? " (شامل البيوت)" : ""}</button>
+            <button className="skipBtn" onClick={() => setConfirmSell(false)}>لأ، خليها</button>
+          </div>
+        ) : (
+          <div className="cardBtns">
+            <button className="skipBtn sellBtn" onClick={() => setConfirmSell(true)}>
+              بيع للبنك بنص السعر (${props.sellVal})</button>
+          </div>
+        )
+      )}
       {props.myProp && (props.canBuildHere || prop.houses > 0) && (
         <div className="cardBtns wrap">
           {props.canBuildHere &&
@@ -1288,7 +1351,7 @@ function TradeModal({ game, from, onClose, onSend }: {
     set(list.includes(i) ? list.filter((x) => x !== i) : [...list, i]);
   return (
     <Modal wide>
-      <h3>اعمل تريد</h3>
+      <h3>اعمل ديل</h3>
       <label className="field">مع مين
         <select value={to} onChange={(e) => { setTo(+e.target.value); setGetProps([]); }}>
           {others.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}

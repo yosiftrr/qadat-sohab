@@ -28,7 +28,9 @@ export interface GameState {
   log: string[];
 }
 
-export const PLAYER_COLORS = ["#FF6B57", "#00B8A9", "#FFC312", "#7C6BD9"];
+// 4 ألوان لاعبين متباعدة جدًا في الدرجة ومضيئة على الغامق، ومش شبه ألوان المجموعات المطفية:
+// نعناعي، كهرماني، وردي مرجاني، سماوي
+export const PLAYER_COLORS = ["#2EE6A8", "#FFB52E", "#FF5C7A", "#4CC9F0"];
 export const BOT_NAMES = ["عمر", "كريم", "نور", "سارة"];
 
 export function createGame(
@@ -116,6 +118,22 @@ export function sellHouse(s: GameState, pid: number, tileIdx: number): boolean {
   p.houses--;
   s.players[pid].cash += Math.floor(buildCost(tileIdx) / 2);
   log(s, `${s.players[pid].name} باع بيت في ${TILES[tileIdx].name}`);
+  return true;
+}
+
+// قيمة البيع للبنك: نص سعر البلد + نص تكلفة كل بيت/فندق عليها
+export function sellValue(s: GameState, tileIdx: number): number {
+  const price = TILES[tileIdx].price ?? 0;
+  return Math.floor(price / 2) + s.props[tileIdx].houses * Math.floor(buildCost(tileIdx) / 2);
+}
+export function sellProperty(s: GameState, pid: number, tileIdx: number): boolean {
+  const p = s.props[tileIdx];
+  if (p.owner !== pid || !TILES[tileIdx].price) return false;
+  const value = sellValue(s, tileIdx);
+  s.players[pid].cash += value;
+  p.owner = -1; p.houses = 0;
+  log(s, `${s.players[pid].name} باع ${TILES[tileIdx].name} للبنك بـ $${value}`);
+  if (s.phase === "debt" && s.players[pid].cash >= 0) s.phase = "end";
   return true;
 }
 
@@ -270,7 +288,7 @@ export function executeTrade(s: GameState, offer: TradeOffer): boolean {
   b.cash += offer.giveCash - offer.getCash;
   offer.giveProps.forEach((i) => { s.props[i].owner = offer.to; s.props[i].houses = 0; });
   offer.getProps.forEach((i) => { s.props[i].owner = offer.from; s.props[i].houses = 0; });
-  log(s, `${a.name} و${b.name} عملوا تريد`);
+  log(s, `${a.name} و${b.name} عملوا ديل`);
   for (const p of [a, b]) {
     for (const set of Object.keys(SETS) as SetId[]) {
       if (ownsFullSet(s, p.id, set)) log(s, `${p.name} أكمل مجموعة ${SETS[set].label} كلها`);

@@ -124,4 +124,23 @@ describe("action authorization (host validates guests)", () => {
     game.props[9].owner = 0;
     expect(authorizeAction(room, game, admin.key, { kind: "build", tile: 9 })).toBe(true);
   });
+  it("deal can be offered by anyone anytime, even off turn", () => {
+    const { room, game } = setup();
+    const offer = { to: 0, giveCash: 50, getCash: 0, giveProps: [], getProps: [] };
+    expect(game.turn).toBe(0);
+    expect(authorizeAction(room, game, "g1", { kind: "tradeOffer", offer })).toBe(true);
+    game.phase = "buy";
+    expect(authorizeAction(room, game, "g1", { kind: "tradeOffer", offer })).toBe(true);
+    expect(authorizeAction(room, game, "g1", { kind: "tradeRespond", accept: true })).toBe(true);
+  });
+  it("sell property only by its owner on their turn", () => {
+    const { room, game } = setup();
+    game.props[27].owner = 0; // شركة المية بتاعة الأدمن ودوره
+    expect(authorizeAction(room, game, admin.key, { kind: "sellProperty", tile: 27 })).toBe(true);
+    expect(authorizeAction(room, game, "g1", { kind: "sellProperty", tile: 27 })).toBe(false);
+    game.phase = "debt"; game.players[0].cash = -10;
+    expect(authorizeAction(room, game, admin.key, { kind: "sellProperty", tile: 27 })).toBe(true);
+    game.turn = 1; game.phase = "end";
+    expect(authorizeAction(room, game, admin.key, { kind: "sellProperty", tile: 27 })).toBe(false);
+  });
 });

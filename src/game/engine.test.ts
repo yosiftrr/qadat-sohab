@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   createGame, STARTING_CASH, rentOf, buy, canBuild, build, pay, declareBankrupt,
-  bailOut, resolveLanding, declineBuy, executeTrade, nextTurn, cur, nextRentOf,
+  bailOut, resolveLanding, declineBuy, executeTrade, nextTurn, cur, nextRentOf, sellProperty, sellValue,
 } from "./engine";
 import { botAcceptsTrade, botWantsBuy, botDevelop, botSellHouses } from "./bots";
 
@@ -87,6 +87,28 @@ describe("building", () => {
     expect(build(s, 0, 6)).toBe(true);
     expect(build(s, 0, 7)).toBe(true);
     expect(canBuild(s, 0, 9)).toBe(true);
+  });
+  it("sell a property or utility back to the bank for half price", () => {
+    const s = mk();
+    buy(s, 0, 27); // شركة المية $150
+    const before = s.players[0].cash;
+    expect(sellValue(s, 27)).toBe(75);
+    expect(sellProperty(s, 1, 27)).toBe(false); // مش بتاعته
+    expect(sellProperty(s, 0, 27)).toBe(true);
+    expect(s.players[0].cash).toBe(before + 75);
+    expect(s.props[27].owner).toBe(-1);
+    expect(s.log[0]).toContain("باع شركة المية للبنك");
+  });
+  it("selling a developed city refunds half the houses too and clears debt", () => {
+    const s = mk();
+    buy(s, 0, 6); buy(s, 0, 7); buy(s, 0, 9);
+    build(s, 0, 9); // house $50
+    expect(sellValue(s, 9)).toBe(60 + 25);
+    s.players[0].cash = -10; s.phase = "debt";
+    expect(sellProperty(s, 0, 9)).toBe(true);
+    expect(s.props[9]).toEqual({ owner: -1, houses: 0 });
+    expect(s.players[0].cash).toBe(75);
+    expect(s.phase).toBe("end");
   });
 });
 
@@ -192,5 +214,27 @@ describe("full bot game simulation", () => {
     buy(s, 0, 7); // completes Egypt
     expect(s.log[0]).toContain("أكمل مجموعة مصر");
     expect(canBuild(s, 0, 9)).toBe(true);
+  });
+  it("sell a property or utility back to the bank for half price", () => {
+    const s = mk();
+    buy(s, 0, 27); // شركة المية $150
+    const before = s.players[0].cash;
+    expect(sellValue(s, 27)).toBe(75);
+    expect(sellProperty(s, 1, 27)).toBe(false); // مش بتاعته
+    expect(sellProperty(s, 0, 27)).toBe(true);
+    expect(s.players[0].cash).toBe(before + 75);
+    expect(s.props[27].owner).toBe(-1);
+    expect(s.log[0]).toContain("باع شركة المية للبنك");
+  });
+  it("selling a developed city refunds half the houses too and clears debt", () => {
+    const s = mk();
+    buy(s, 0, 6); buy(s, 0, 7); buy(s, 0, 9);
+    build(s, 0, 9); // house $50
+    expect(sellValue(s, 9)).toBe(60 + 25);
+    s.players[0].cash = -10; s.phase = "debt";
+    expect(sellProperty(s, 0, 9)).toBe(true);
+    expect(s.props[9]).toEqual({ owner: -1, houses: 0 });
+    expect(s.players[0].cash).toBe(75);
+    expect(s.phase).toBe("end");
   });
 });

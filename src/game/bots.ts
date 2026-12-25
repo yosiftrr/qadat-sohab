@@ -1,7 +1,7 @@
 import { TILES } from "./board";
 import {
   type GameState, type TradeOffer, ownedBy, canBuild, build, sellHouse,
-  tradeValue, setTiles,
+  tradeValue, setTiles, sellProperty, ownsFullSet,
 } from "./engine";
 
 // قيمة البلد عند البوت: إكمال مجموعة أو منع غيره أهم من السعر
@@ -68,4 +68,20 @@ export function botBailout(s: GameState, pid: number): number {
   const need = -s.players[pid].cash + 50;
   const savior = s.players.find((p) => p.bot && p.alive && p.id !== pid && p.cash > need + 700);
   return savior ? savior.id : -1;
+}
+
+// البوت المزنوق بعد البيوت بيبيع بلاد للبنك، اللي مش مكملة مجموعة الأول
+export function botSellAssets(s: GameState, pid: number) {
+  botSellHouses(s, pid);
+  let guard = 0;
+  while (s.players[pid].cash < 0 && guard++ < 20) {
+    const mine = ownedBy(s, pid);
+    if (!mine.length) break;
+    const target = mine.sort((a, b) => {
+      const af = a.t.set && ownsFullSet(s, pid, a.t.set) ? 1 : 0;
+      const bf = b.t.set && ownsFullSet(s, pid, b.t.set) ? 1 : 0;
+      return af - bf || (a.t.price ?? 0) - (b.t.price ?? 0);
+    })[0];
+    if (!sellProperty(s, pid, target.i)) break;
+  }
 }

@@ -103,6 +103,7 @@ export type ClientAction =
   | { kind: "endTurn" }
   | { kind: "build"; tile: number }
   | { kind: "sellHouse"; tile: number }
+  | { kind: "sellProperty"; tile: number }
   | { kind: "tradeOffer"; offer: Omit<TradeOffer, "from"> }
   | { kind: "tradeRespond"; accept: boolean }
   | { kind: "bail" }
@@ -164,8 +165,14 @@ export function authorizeAction(
     case "sellHouse":
       return game.turn === me.id && (game.phase === "roll" || game.phase === "end")
         && game.props[action.tile]?.owner === me.id;
+    case "sellProperty":
+      // البيع للبنك في دورك بس، وينفع وانت في الدين عشان تطلع منه
+      return game.turn === me.id && (game.phase === "roll" || game.phase === "end" || game.phase === "debt")
+        && game.props[action.tile]?.owner === me.id;
     case "tradeOffer":
-      return game.turn === me.id && (game.phase === "roll" || game.phase === "end") && action.offer.to !== me.id;
+      // الديل متاح لأي لاعب في أي وقت، حتى لو مش دوره
+      return action.offer.to !== me.id
+        && !!game.players[action.offer.to]?.alive;
     case "tradeRespond":
       return true; // الهوست بيتحقق إن العرض موجه للاعب ده فعلًا
     case "bail": {

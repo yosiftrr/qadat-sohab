@@ -269,3 +269,41 @@ button:active{transform:scale(.96)}
 .centreBtns{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
 .centreBtn{min-height:50px}
 @media(max-width:640px){.centreBtn{min-height:44px;padding:10px 20px;font-size:16px}}
+
+/* ألوان لاعبين واضحة + ملكية مقروءة + ديل دايمًا + نص بورد مضغوط */
+.band{height:7px;opacity:.85}
+.tile.owned .tname{color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.7)}
+.tile.owned .tprice{color:#EAF6F2}
+.ownerFlag{width:19px;height:14px;top:10px}
+.ownerFlag.big{width:25px;height:18px;top:8px}
+.ownerBar{height:14px;font-size:10px}
+.player.active{border-color:var(--pc,var(--mint));box-shadow:0 0 0 1px var(--pc,var(--mint)),0 10px 26px rgba(0,0,0,.35)}
+.colorKey{display:flex;flex-wrap:wrap;gap:8px}
+.colorKeyItem{display:inline-flex;align-items:center;gap:7px;background:var(--panel);
+  border:2px solid var(--line);border-radius:999px;padding:6px 14px;font-weight:800;font-size:14px}
+.myProps{padding:16px}
+.myProps h3{font-size:18px}
+.dealBtn{border-color:var(--amber);color:var(--amber);font-weight:900}
+.dealPill{background:transparent;border:2px solid var(--amber);color:var(--amber)}
+.sellBtn{border-color:#8A4A3A;color:#FFB3A7}
+.centre{gap:8px;padding:12px;justify-content:center;overflow:hidden}
+.centre h2{font-size:clamp(24px,3vw,36px);line-height:1.1}
+.centre p{display:none}
+.die{width:60px;height:60px;border-radius:14px;padding:9px}
+.pip{width:11px;height:11px}
+.log{font-size:13px;padding:8px 14px}
+.timerRow{min-height:22px}
+.centreBtn{flex:none;position:relative;z-index:2}
+@media(max-width:640px){
+  .band{height:5px}
+  .ownerFlag{width:15px;height:11px;top:8px}
+  .ownerFlag.big{width:20px;height:14px}
+  .ownerBar{height:12px;font-size:9px}
+  .centre{gap:6px;padding:8px}
+  .centre h2{font-size:21px}
+  .die{width:46px;height:46px;padding:7px;border-radius:11px}
+  .pip{width:9px;height:9px}
+  .log{display:none}
+  .colorKeyItem{padding:5px 11px;font-size:13px}
+  .actionHint{font-size:14px}
+}
