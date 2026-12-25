@@ -10,7 +10,7 @@ export interface Player {
   cash: number; pos: number; alive: boolean; prison: number; skip: number; disconnected: boolean;
 }
 export interface PropState { owner: number; houses: number }
-export type Phase = "roll" | "buy" | "debt" | "over";
+export type Phase = "roll" | "buy" | "end" | "debt" | "over";
 
 export interface TradeOffer {
   from: number; to: number; giveCash: number; getCash: number; giveProps: number[]; getProps: number[];
@@ -58,7 +58,7 @@ export function createGame(
 }
 
 export const clone = (s: GameState): GameState => structuredClone(s);
-export function log(s: GameState, msg: string) { s.log = [msg, ...s.log].slice(0, 60); }
+export function log(s: GameState, msg: string) { s.log = [msg, ...s.log].slice(0, 30); }
 export const cur = (s: GameState) => s.players[s.turn];
 export const ownedBy = (s: GameState, pid: number) =>
   TILES.map((t, i) => ({ t, i })).filter(({ i }) => s.props[i].owner === pid);
@@ -80,6 +80,13 @@ export function rentOf(s: GameState, tileIdx: number, diceTotal: number): number
   if (!t.rent || !t.set) return 0;
   if (p.houses > 0) return t.rent * HOUSE_MULT[p.houses - 1];
   return t.rent; // مفيش إيجار مضاعف عند إكمال المجموعة
+}
+
+// الإيجار بعد التطويرة الجاية (بيت أو فندق)، للكارت الصغير
+export function nextRentOf(s: GameState, tileIdx: number): number {
+  const t = TILES[tileIdx], p = s.props[tileIdx];
+  if (!t.rent || !t.set || p.houses >= 5) return 0;
+  return t.rent * HOUSE_MULT[p.houses];
 }
 
 export const buildCost = (tileIdx: number) => {
@@ -118,6 +125,8 @@ export function buy(s: GameState, pid: number, tileIdx: number): boolean {
   p.cash -= price;
   s.props[tileIdx].owner = pid;
   log(s, `${p.name} اشترى ${TILES[tileIdx].name} بـ $${price}`);
+  const set = TILES[tileIdx].set;
+  if (set && ownsFullSet(s, pid, set)) log(s, `${p.name} أكمل مجموعة ${SETS[set].label} كلها`);
   return true;
 }
 
@@ -140,7 +149,7 @@ export function bailOut(s: GameState, savior: number, pid: number): boolean {
   s.players[savior].cash -= need;
   s.players[pid].cash += need;
   log(s, `${s.players[savior].name} أنقذ ${s.players[pid].name} واداله $${need}`);
-  if (s.phase === "debt") s.phase = "roll";
+  if (s.phase === "debt") s.phase = "end";
   return true;
 }
 
@@ -262,6 +271,11 @@ export function executeTrade(s: GameState, offer: TradeOffer): boolean {
   offer.giveProps.forEach((i) => { s.props[i].owner = offer.to; s.props[i].houses = 0; });
   offer.getProps.forEach((i) => { s.props[i].owner = offer.from; s.props[i].houses = 0; });
   log(s, `${a.name} و${b.name} عملوا تريد`);
+  for (const p of [a, b]) {
+    for (const set of Object.keys(SETS) as SetId[]) {
+      if (ownsFullSet(s, p.id, set)) log(s, `${p.name} أكمل مجموعة ${SETS[set].label} كلها`);
+    }
+  }
   return true;
 }
 

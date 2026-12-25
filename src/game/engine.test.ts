@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   createGame, STARTING_CASH, rentOf, buy, canBuild, build, pay, declareBankrupt,
-  bailOut, resolveLanding, declineBuy, executeTrade, nextTurn, cur,
+  bailOut, resolveLanding, declineBuy, executeTrade, nextTurn, cur, nextRentOf,
 } from "./engine";
 import { botAcceptsTrade, botWantsBuy, botDevelop, botSellHouses } from "./bots";
 
@@ -98,7 +98,7 @@ describe("debt, bailout, bankruptcy", () => {
     expect(s.phase).toBe("debt");
     expect(bailOut(s, 0, 1)).toBe(true);
     expect(s.players[1].cash).toBe(50);
-    expect(s.phase).toBe("roll");
+    expect(s.phase).toBe("end"); // بعد الإنقاذ يروح لمرحلة إنهاء اللعب
   });
   it("bot sells houses to cover debt instead of mortgage", () => {
     const s = mk();
@@ -182,5 +182,15 @@ describe("full bot game simulation", () => {
     const owned = s.props.filter((pr) => pr.owner >= 0).length;
     expect(owned).toBeGreaterThan(5);
     expect(s.log.length).toBeGreaterThan(10);
+  });
+  it("development is locked until the full set is owned, next rent is shown", () => {
+    const s = mk();
+    buy(s, 0, 9); buy(s, 0, 6); // Cairo + Alexandria, Giza missing
+    expect(canBuild(s, 0, 9)).toBe(false);
+    expect(build(s, 0, 9)).toBe(false);
+    expect(nextRentOf(s, 9)).toBe(40); // rent 8 x5 with one house
+    buy(s, 0, 7); // completes Egypt
+    expect(s.log[0]).toContain("أكمل مجموعة مصر");
+    expect(canBuild(s, 0, 9)).toBe(true);
   });
 });

@@ -112,4 +112,16 @@ describe("action authorization (host validates guests)", () => {
     setConnected(room, admin.key, false);
     expect(authorizeAction(room, game, admin.key, { kind: "roll" })).toBe(false);
   });
+  it("end turn only for the current player in the end phase", () => {
+    const { room, game } = setup();
+    game.phase = "end";
+    expect(authorizeAction(room, game, admin.key, { kind: "endTurn" })).toBe(true);
+    expect(authorizeAction(room, game, "g1", { kind: "endTurn" })).toBe(false);
+    game.phase = "roll";
+    expect(authorizeAction(room, game, admin.key, { kind: "endTurn" })).toBe(false);
+    // build/trade allowed in end phase
+    game.phase = "end";
+    game.props[9].owner = 0;
+    expect(authorizeAction(room, game, admin.key, { kind: "build", tile: 9 })).toBe(true);
+  });
 });

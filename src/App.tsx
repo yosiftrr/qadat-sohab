@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import gsap from "gsap";
 import Peer, { type DataConnection } from "peerjs";
 import { GAME_NAME, GAME_TAGLINE } from "./config";
@@ -6,7 +6,7 @@ import { TILES, SETS, tileRC } from "./game/board";
 import {
   type GameState, type TradeOffer, BOT_NAMES, STARTING_CASH,
   createGame, clone, cur, ownedBy, rentOf, buildCost, canBuild, build, sellHouse,
-  buy, resolveLanding, declineBuy, executeTrade, bailOut, declareBankrupt, nextTurn, log,
+  buy, resolveLanding, declineBuy, executeTrade, bailOut, declareBankrupt, nextTurn, log, nextRentOf,
 } from "./game/engine";
 import { botWantsBuy, botDevelop, botSellHouses, botAcceptsTrade, botBailout } from "./game/bots";
 import {
@@ -25,6 +25,11 @@ const flagBg = (set: keyof typeof SETS) => {
 };
 const PIPS: Record<number, number[]> = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
 const CHAT_PHRASES = ["يلا بينا", "حظك حلو", "هفلّسك", "استنى عليا", "لعبة حلوة"];
+// خريطة خلايا البورد محسوبة مرة واحدة (مش كل رندر)
+const CELL_TILE: number[] = Array.from({ length: 121 }, (_, cell) => {
+  const r = Math.floor(cell / 11), c = cell % 11;
+  return TILES.findIndex((_, i) => { const [tc, tr] = tileRC(i); return tc === c && tr === r; });
+});
 
 function storeGet(k: string) { try { return localStorage.getItem(k) ?? ""; } catch { return ""; } }
 function storeSet(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
@@ -43,14 +48,14 @@ function DicePair({ dice, seq }: { dice: [number, number]; seq: number }) {
     if (reducedMotion()) { setFaces(dice); return; }
     const iv = setInterval(() => {
       setFaces([1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)]);
-    }, 80);
+    }, 70);
     const els = ref.current?.querySelectorAll(".die");
     if (els?.length) {
       gsap.timeline()
-        .to(els, { y: -34, rotation: () => gsap.utils.random(-160, 160), scale: 1.12, duration: 0.32, stagger: 0.07, ease: "power2.out" })
-        .to(els, { y: 0, rotation: 0, scale: 1, duration: 0.42, stagger: 0.07, ease: "bounce.out" });
+        .to(els, { y: -26, rotation: () => gsap.utils.random(-140, 140), scale: 1.1, duration: 0.2, stagger: 0.05, ease: "power2.out" })
+        .to(els, { y: 0, rotation: 0, scale: 1, duration: 0.26, stagger: 0.05, ease: "bounce.out" });
     }
-    const done = setTimeout(() => { clearInterval(iv); setFaces(dice); }, 620);
+    const done = setTimeout(() => { clearInterval(iv); setFaces(dice); }, 420);
     return () => { clearInterval(iv); clearTimeout(done); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seq]);
@@ -85,7 +90,7 @@ function Cash({ value }: { value: number }) {
   useEffect(() => {
     if (reducedMotion()) { setShown(value); obj.current.v = value; prev.current = value; return; }
     gsap.to(obj.current, {
-      v: value, duration: 0.7, ease: "power2.out",
+      v: value, duration: 0.45, ease: "power2.out",
       onUpdate: () => setShown(Math.round(obj.current.v)),
     });
     prev.current = value;
@@ -94,7 +99,7 @@ function Cash({ value }: { value: number }) {
 }
 
 interface Floater { id: number; text: string; good: boolean }
-function PlayerCard({ p, active, propsCount, isMe }: {
+const PlayerCard = memo(function PlayerCard({ p, active, propsCount, isMe }: {
   p: GameState["players"][number]; active: boolean; propsCount: number; isMe: boolean;
 }) {
   const [floaters, setFloaters] = useState<Floater[]>([]);
@@ -109,7 +114,7 @@ function PlayerCard({ p, active, propsCount, isMe }: {
     // عملات بتطير من كارت اللاعب
     const host = ref.current;
     if (host) {
-      for (let i = 0; i < 7; i++) {
+      for (let i = 0; i < 4; i++) {
         const coin = document.createElement("span");
         coin.className = "coin";
         host.appendChild(coin);
@@ -132,7 +137,7 @@ function PlayerCard({ p, active, propsCount, isMe }: {
     }
   }, [active]);
   return (
-    <div ref={ref} className={`player ${active ? "active" : ""}`} style={{ opacity: p.alive ? 1 : 0.4 }}>
+    <div ref={ref} id={`player-${p.id}`} className={`player ${active ? "active" : ""}`} style={{ opacity: p.alive ? 1 : 0.4 }}>
       <span className="avatar" style={{ background: p.color }}><i /><i /></span>
       <span className="pinfo">
         <span className="pname">{p.name}{isMe ? " (انت)" : ""}{p.prison ? " · في السجن" : ""}
@@ -145,7 +150,9 @@ function PlayerCard({ p, active, propsCount, isMe }: {
       ))}
     </div>
   );
-}
+}, (a, b) => a.active === b.active && a.propsCount === b.propsCount && a.isMe === b.isMe
+  && a.p.cash === b.p.cash && a.p.name === b.p.name && a.p.alive === b.p.alive
+  && a.p.prison === b.p.prison && a.p.disconnected === b.p.disconnected && a.p.color === b.p.color);
 
 // احتفال الفايز: كونفيتي مرسوم بـ GSAP
 function Confetti() {
@@ -192,6 +199,24 @@ function Modal({ children, wide, winner }: { children: React.ReactNode; wide?: b
   );
 }
 
+// المؤقت بيتحسب محليًا عند كل عميل من وقت النهاية، من غير ما يعيد رندر اللعبة كلها
+function TimerBar({ endsAt }: { endsAt: number }) {
+  const [left, setLeft] = useState(() => Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)));
+  useEffect(() => {
+    const upd = () => setLeft(Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)));
+    upd();
+    const iv = setInterval(upd, 500);
+    return () => clearInterval(iv);
+  }, [endsAt]);
+  return (
+    <div className="timerWrap">
+      <div className="timerBar"><div className="timerFill"
+        style={{ width: `${Math.min(100, left / 60 * 100)}%`, background: left <= 10 ? "var(--coral)" : "var(--mint)" }} /></div>
+      <div className="timerRow"><span>{left}s</span></div>
+    </div>
+  );
+}
+
 interface HostCtx {
   peer: Peer;
   conns: Map<string, DataConnection>;
@@ -227,8 +252,9 @@ export default function App() {
   const [hostGone, setHostGone] = useState(false);
   const [copied, setCopied] = useState(false);
   const [selected, setSelected] = useState(9);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [banner, setBanner] = useState<{ text: string; color: string; key: number; big?: boolean; flagSet?: keyof typeof SETS } | null>(null);
   const [tradeOpen, setTradeOpen] = useState(false);
-  const [nowMs, setNowMs] = useState(Date.now());
   const hostRef = useRef<HostCtx | null>(null);
   const guestRef = useRef<{ peer: Peer; conn: DataConnection | null; code: string; leaving: boolean; retries: number } | null>(null);
   const screenRef = useRef<HTMLDivElement>(null);
@@ -250,13 +276,6 @@ export default function App() {
     }
   }, [screen]);
 
-  // عدّاد محلي لعرض المؤقت
-  useEffect(() => {
-    if (screen !== "game") return;
-    const iv = setInterval(() => setNowMs(Date.now()), 250);
-    return () => clearInterval(iv);
-  }, [screen]);
-
   // الكارت يفتح على خانة الوقوف عند الكل
   useEffect(() => { if (snap) setSelected(snap.focusTile); }, [snap?.focusTile]); // eslint-disable-line
 
@@ -276,9 +295,105 @@ export default function App() {
     prevPos.current = players.map((p) => p.pos);
   }, [posKey]); // eslint-disable-line
 
+  // إظهار الشراء والتطوير ونقل الملكية عند الكل: بانر + نبضة خانة + عملات طايرة
+  const prevProps = useRef<{ owner: number; houses: number }[] | null>(null);
+  useEffect(() => {
+    const g = snap?.game;
+    if (!g) { prevProps.current = null; return; }
+    const prev = prevProps.current;
+    prevProps.current = g.props.map((p) => ({ ...p }));
+    if (!prev) return;
+    // احتفال إكمال مجموعة كاملة (شراء أو تريد)
+    for (const setId of Object.keys(SETS) as (keyof typeof SETS)[]) {
+      const idxs = TILES.map((t, i) => (t.set === setId ? i : -1)).filter((i) => i >= 0);
+      const afterOwner = g.props[idxs[0]].owner;
+      if (afterOwner < 0 || !idxs.every((i) => g.props[i].owner === afterOwner)) continue;
+      if (idxs.every((i) => prev[i].owner === afterOwner)) continue;
+      const owner = g.players[afterOwner];
+      setBanner({ text: `${owner.name} أكمل مجموعة ${SETS[setId].label} كلها`, color: owner.color, key: Date.now(), big: true, flagSet: setId });
+      if (!reducedMotion()) {
+        idxs.forEach((i, k) => {
+          const el = document.getElementById(`tile-${i}`);
+          if (!el) return;
+          el.style.setProperty("--glow", owner.color);
+          el.classList.add("setGlow");
+          gsap.timeline({ delay: k * 0.16 })
+            .to(el, { scale: 1.28, duration: 0.2, ease: "power2.out" })
+            .to(el, { scale: 1, duration: 0.4, ease: "elastic.out(1, 0.5)" });
+          setTimeout(() => el.classList.remove("setGlow"), 2000);
+        });
+        // كونفيتي خفيف قصير
+        for (let c = 0; c < 42; c++) {
+          const piece = document.createElement("span");
+          piece.className = "confetti";
+          piece.style.background = [owner.color, "#FFC24B", "#3DDC97", "#EAF6F2"][c % 4];
+          piece.style.left = `${gsap.utils.random(0, 100)}%`;
+          piece.style.position = "fixed"; piece.style.top = "-20px"; piece.style.zIndex = "59";
+          document.body.appendChild(piece);
+          gsap.to(piece, {
+            y: window.innerHeight * 0.75, x: gsap.utils.random(-90, 90),
+            rotation: gsap.utils.random(360, 720), opacity: 0,
+            duration: gsap.utils.random(1.1, 1.7), delay: gsap.utils.random(0, 0.3),
+            ease: "power1.in", onComplete: () => piece.remove(),
+          });
+        }
+      }
+      return;
+    }
+    for (let i = 0; i < g.props.length; i++) {
+      const before = prev[i], after = g.props[i];
+      if (before.owner === after.owner && before.houses === after.houses) continue;
+      const owner = after.owner >= 0 ? g.players[after.owner] : null;
+      if (!owner) continue;
+      const bought = before.owner === -1 && after.owner >= 0;
+      const developed = before.owner === after.owner && after.houses > before.houses;
+      const transferred = before.owner >= 0 && after.owner >= 0 && before.owner !== after.owner;
+      if (!bought && !developed && !transferred) continue;
+      const text = bought
+        ? `${owner.name} اشترى ${TILES[i].name} بـ $${TILES[i].price}`
+        : developed
+          ? `${owner.name} طوّر ${TILES[i].name}${after.houses === 5 ? " وبقى فندق" : ""}`
+          : `${TILES[i].name} بقت بتاعة ${owner.name}`;
+      setBanner({ text, color: owner.color, key: Date.now() });
+      if (!reducedMotion()) {
+        const tileEl = document.getElementById(`tile-${i}`);
+        if (tileEl) gsap.timeline()
+          .to(tileEl, { scale: 1.22, duration: 0.18, ease: "power2.out" })
+          .to(tileEl, { scale: 1, duration: 0.35, ease: "elastic.out(1, 0.55)" });
+        // عملات من كارت اللاعب للخانة
+        const fromEl = document.getElementById(`player-${owner.id}`);
+        if (fromEl && tileEl) {
+          const a = fromEl.getBoundingClientRect(), b = tileEl.getBoundingClientRect();
+          for (let c = 0; c < 6; c++) {
+            const coin = document.createElement("span");
+            coin.className = "flyCoin";
+            document.body.appendChild(coin);
+            gsap.fromTo(coin,
+              { x: a.left + a.width / 2, y: a.top + a.height / 2, opacity: 1, scale: 1 },
+              {
+                x: b.left + b.width / 2 + gsap.utils.random(-14, 14),
+                y: b.top + b.height / 2 + gsap.utils.random(-10, 10),
+                opacity: 0.9, scale: 0.7, duration: 0.65, delay: c * 0.06,
+                ease: "power2.inOut", onComplete: () => coin.remove(),
+              });
+          }
+        }
+      }
+      break;
+    }
+  }, [snap?.game]); // eslint-disable-line
+  useEffect(() => {
+    if (!banner) return;
+    const t = setTimeout(() => setBanner(null), banner.big ? 3400 : 2600);
+    return () => clearTimeout(t);
+  }, [banner]);
+
   const game = snap?.game ?? null;
   const me = game?.players.find((p) => p.key === myKey) ?? null;
   const myTurn = !!game && !!me && game.turn === me.id && me.alive && game.phase !== "over";
+  useEffect(() => {
+    if (myTurn && game?.phase === "buy" && me) { setSelected(me.pos); setSheetOpen(true); }
+  }, [myTurn, game?.phase]); // eslint-disable-line
   useEffect(() => {
     const btn = document.querySelector(".rollBtn");
     if (btn && myTurn && game?.phase === "roll" && !reducedMotion()) {
@@ -315,7 +430,7 @@ export default function App() {
         const gg = clone(h.game); const pp = cur(gg);
         if (pp.skip > 0) { pp.skip--; log(gg, `${pp.name} هيضيع الدور ده (إجازة)`); h.game = gg; }
         endTurn(h);
-      }, 900);
+      }, 500);
       return;
     }
     if (p.bot) scheduleBotRoll(h);
@@ -330,7 +445,7 @@ export default function App() {
 
   function scheduleBotRoll(h: HostCtx) {
     if (h.botTimer) clearTimeout(h.botTimer);
-    h.botTimer = setTimeout(() => { void hostRoll(h); }, 950);
+    h.botTimer = setTimeout(() => { void hostRoll(h); }, 600);
   }
 
   function afterAction(h: HostCtx) {
@@ -339,6 +454,18 @@ export default function App() {
     if (g.phase === "debt") { broadcast(); scheduleDebt(h); return; }
     const p = cur(g);
     if (p.bot) { const gg = clone(g); botDevelop(gg, p.id); h.game = gg; }
+    if (!h.pendingDouble && p.alive) {
+      // مرحلة إنهاء اللعب: يقدر يطوّر/يتريد وبعدين يدوس انهي اللعب
+      const gg = clone(h.game!); gg.phase = "end"; h.game = gg;
+      broadcast();
+      if (p.bot) {
+        const turnId = p.id;
+        setTimeout(() => {
+          if (h.game && h.game.phase === "end" && h.game.turn === turnId) endTurn(h);
+        }, 550);
+      }
+      return;
+    }
     if (h.pendingDouble && p.alive) {
       h.pendingDouble = false;
       const gg = clone(h.game!); gg.phase = "roll"; log(gg, `${p.name} هيرمي تاني عشان جاب دبل`); h.game = gg;
@@ -359,7 +486,7 @@ export default function App() {
       if (debtor.bot) {
         const g = clone(h.game);
         botSellHouses(g, debtor.id);
-        if (g.players[debtor.id].cash >= 0) { g.phase = "roll"; h.game = g; broadcast(); afterAction(h); return; }
+        if (g.players[debtor.id].cash >= 0) { h.game = g; broadcast(); afterAction(h); return; }
         declareBankrupt(g, debtor.id); h.game = g;
         if (g.phase === "over") broadcast(); else endTurn(h);
         return;
@@ -369,7 +496,7 @@ export default function App() {
         const g = clone(h.game);
         if (bailOut(g, savior, debtor.id)) { h.game = g; broadcast(); afterAction(h); }
       }
-    }, 1600);
+    }, 1200);
   }
 
   async function hostRoll(h: HostCtx) {
@@ -382,7 +509,7 @@ export default function App() {
     h.diceSeq++;
     h.game = g;
     broadcast(); // النرد بيتلف عند الكل
-    await sleep(680);
+    await sleep(450);
     g = clone(h.game!);
     const pl = cur(g);
     log(g, `${pl.name} رمى ${d1}+${d2}=${d1 + d2}${d1 === d2 ? " (دبل)" : ""}`);
@@ -391,7 +518,7 @@ export default function App() {
       else {
         pl.prison--; log(g, `${pl.name} لسه في السجن`);
         h.game = g; h.busy = false; broadcast();
-        await sleep(600); afterAction(h); return;
+        await sleep(320); afterAction(h); return;
       }
     }
     if (d1 === d2) {
@@ -400,7 +527,7 @@ export default function App() {
         pl.pos = 10; pl.prison = 2; g.doubles = 0; h.pendingDouble = false;
         log(g, `${pl.name} جاب 3 دبل ورا بعض، راح السجن`);
         h.game = g; h.focusTile = 10; h.busy = false; broadcast();
-        await sleep(600); afterAction(h); return;
+        await sleep(320); afterAction(h); return;
       }
     } else g.doubles = 0;
     h.pendingDouble = d1 === d2;
@@ -411,7 +538,7 @@ export default function App() {
       const gg = clone(h.game!);
       cur(gg).pos = (from + k) % 40;
       h.game = gg; broadcast();
-      await sleep(240);
+      await sleep(150);
     }
     g = clone(h.game!);
     const pp = cur(g);
@@ -424,12 +551,12 @@ export default function App() {
       g.phase = "buy";
       h.game = g; h.busy = false; broadcast();
       if (pp.bot) {
-        await sleep(800);
+        await sleep(500);
         const g2 = clone(h.game!);
         if (g2.phase !== "buy") return;
         if (botWantsBuy(g2, pp.id, pp.pos)) buy(g2, pp.id, pp.pos);
         else declineBuy(g2, pp.id);
-        g2.phase = "roll"; h.game = g2; broadcast();
+        h.game = g2; broadcast();
         afterAction(h);
       }
       return;
@@ -511,12 +638,16 @@ export default function App() {
         return;
       }
       case "roll": void hostRoll(h); return;
+      case "endTurn": {
+        if (h.game?.phase === "end") endTurn(h);
+        return;
+      }
       case "buy": case "decline": {
         if (!h.game || !actor) return;
         const g = clone(h.game);
         if (action.kind === "buy") buy(g, actor.id, cur(g).pos);
         else declineBuy(g, actor.id);
-        g.phase = "roll"; h.game = g; broadcast();
+        h.game = g; broadcast();
         afterAction(h);
         return;
       }
@@ -541,7 +672,7 @@ export default function App() {
             if (botAcceptsTrade(g, offer)) executeTrade(g, offer);
             else log(g, `${target.name} رفض التريد`);
             h.offer = null; h.game = g; broadcast();
-          }, 900);
+          }, 500);
         }
         return;
       }
@@ -856,16 +987,17 @@ export default function App() {
   const prop = game.props[selected];
   const ownerProps = prop.owner >= 0 ? ownedBy(game, prop.owner) : [];
   const buildC = tile.set ? SETS[tile.set].buildCost : 0;
-  const rentTxt = tile.kind === "airport" ? "الإيجار من $25 لحد $200"
-    : tile.kind === "utility" ? "الإيجار 4 أضعاف النرد"
-    : tile.rent ? `الإيجار $${rentOf(game, selected, game.lastDice[0] + game.lastDice[1]) || tile.rent} · البيت $${buildC} · الفندق $${buildC}` : "";
   const myProp = myTurn && prop.owner === me.id;
+  const fullSets = new Set<string>();
+  for (const setId of Object.keys(SETS) as (keyof typeof SETS)[]) {
+    const idxs = TILES.map((t, i) => (t.set === setId ? i : -1)).filter((i) => i >= 0);
+    const o = game.props[idxs[0]].owner;
+    if (o >= 0 && idxs.every((i) => game.props[i].owner === o)) fullSets.add(`${o}:${setId}`);
+  }
   const debtor = game.phase === "debt" ? game.players.find((p) => p.alive && p.cash < 0) : undefined;
-  const secondsLeft = Math.max(0, Math.ceil((timer.endsAt - nowMs) / 1000));
-  const grantSeconds = Math.max(0, Math.ceil((timer.grantEndsAt - nowMs) / 1000));
 
   return (
-    <div className="page" ref={screenRef}>
+    <div className="page gamePage" ref={screenRef}>
       <header className="top">
         <div><h1>{GAME_NAME}</h1>
           <div className="sub">أوضة <span dir="ltr">{room.code}</span> · البداية ${STARTING_CASH.toLocaleString()}</div></div>
@@ -878,13 +1010,12 @@ export default function App() {
       <main className="game">
         <section className="boardWrap">
           <div className="board">
-            {Array.from({ length: 121 }, (_, cell) => {
-              const r = Math.floor(cell / 11), c = cell % 11;
-              const idx = TILES.findIndex((_, i) => { const [tc, tr] = tileRC(i); return tc === c && tr === r; });
+            {CELL_TILE.map((idx, cell) => {
               if (idx < 0) return <div key={cell} style={{ visibility: "hidden" }} />;
               const t = TILES[idx], pr = game.props[idx];
               return (
-                <button key={cell} className={`tile ${selected === idx ? "sel" : ""}`} onClick={() => setSelected(idx)}>
+                <button key={cell} id={`tile-${idx}`} className={`tile ${selected === idx && sheetOpen ? "sel" : ""}`}
+                  onClick={() => { setSelected(idx); setSheetOpen(true); }}>
                   {t.set && <span className="band" style={{ background: SETS[t.set].color }} />}
                   {t.set
                     ? <span className="flag" style={{ background: flagBg(t.set) }} />
@@ -893,7 +1024,12 @@ export default function App() {
                   {t.price && <span className="tprice">${t.price}</span>}
                   {pr.houses > 0 && <span className="houses">{Array.from({ length: pr.houses }, (_, k) =>
                     <span key={k} className={`house ${pr.houses === 5 ? "hotel" : ""}`} />)}</span>}
-                  {pr.owner >= 0 && <span className="ownerBar" style={{ background: game.players[pr.owner].color }} />}
+                  {pr.owner >= 0 && <>
+                    <span className={`ownerFlag ${t.set && fullSets.has(`${pr.owner}:${t.set}`) ? "big" : ""}`} style={{ background: game.players[pr.owner].color }} />
+                    <span className="ownerBar" style={{ background: game.players[pr.owner].color }}>
+                      {game.players[pr.owner].name.replace("بوت · ", "").slice(0, 1)}
+                    </span>
+                  </>}
                 </button>
               );
             })}
@@ -918,27 +1054,20 @@ export default function App() {
               {game.phase === "over" ? `الفايز هو ${game.players[game.winner]?.name}`
                 : myTurn ? "دورك" : `دور ${current.name}`}
             </div>
+            {game.phase !== "over" && <TimerBar endsAt={timer.endsAt} />}
             {myTurn && game.phase === "roll" && (
-              <>
-                <button className="rollBtn" onClick={() => dispatch({ kind: "roll" })}>ارمي النرد</button>
-                <button className="ghostBtn" onClick={() => setTradeOpen(true)}>اعمل تريد</button>
-              </>
+              <button className="rollBtn centreBtn" onClick={() => dispatch({ kind: "roll" })}>ارمي النرد</button>
             )}
-            {game.phase !== "over" && (
-              <div className="timerWrap">
-                <div className="timerBar"><div className="timerFill"
-                  style={{ width: `${Math.min(100, secondsLeft / 60 * 100)}%`, background: secondsLeft <= 10 ? "var(--coral)" : "var(--mint)" }} /></div>
-                <div className="timerRow">
-                  <span>{secondsLeft}s</span>
-                  {timer.grant && current.id !== me.id && (
-                    <button className="grantBtn" onClick={() => dispatch({ kind: "grant" })}>
-                      {timer.grant === "disc"
-                        ? "اديله دقيقة زيادة عشان يرجع"
-                        : `اديله دقيقتين زيادة (${grantSeconds})`}
-                    </button>
-                  )}
-                </div>
+            {myTurn && game.phase === "buy" && (
+              <div className="centreBtns">
+                <button className="rollBtn centreBtn" onClick={() => dispatch({ kind: "buy" })}>
+                  اشتري {TILES[me.pos].name} بـ ${TILES[me.pos].price}
+                </button>
+                <button className="ghostBtn centreBtn" onClick={() => dispatch({ kind: "decline" })}>عدّي</button>
               </div>
+            )}
+            {myTurn && game.phase === "end" && (
+              <button className="rollBtn centreBtn" onClick={() => { dispatch({ kind: "endTurn" }); setSheetOpen(false); }}>انهي اللعب</button>
             )}
             <div className="log">{game.log.slice(0, 3).map((l, i) => <div key={`${l}-${i}`}>{l}</div>)}</div>
           </div>
@@ -952,17 +1081,6 @@ export default function App() {
             ))}
           </div>
 
-          <TileCard key={selected} tile={tile} prop={prop} ownerProps={ownerProps}
-            ownerName={prop.owner >= 0 ? game.players[prop.owner].name : ""}
-            rentTxt={rentTxt} buildC={buildC}
-            showBuy={game.phase === "buy" && myTurn && selected === me.pos}
-            onBuy={() => dispatch({ kind: "buy" })}
-            onDecline={() => dispatch({ kind: "decline" })}
-            myProp={myProp}
-            canBuildHere={myProp && canBuild(game, me.id, selected)}
-            onBuild={() => dispatch({ kind: "build", tile: selected })}
-            onSell={() => dispatch({ kind: "sellHouse", tile: selected })} />
-
           <div className="panel chat">
             <div className="chatLog">{chat.slice(-4).map((c, i) => <div key={i}>{c}</div>)}</div>
             <div className="chips">
@@ -972,9 +1090,66 @@ export default function App() {
               ))}
             </div>
           </div>
-          <p className="note">دوس على أي بلد عشان تشوف سعرها وإيجارها وتكلفة تطويرها.</p>
+          <p className="note">دوس على أي بلد هيطلعلك كارتها الصغير تحت: سعرها وإيجارها وتكلفة تطويرها والإيجار بعد التطوير.</p>
         </aside>
       </main>
+
+      {banner && (
+        <div key={banner.key} className={`buyBanner ${banner.big ? "big" : ""}`} style={{ borderColor: banner.color }}>
+          {banner.flagSet
+            ? <span className="flag big" style={{ background: flagBg(banner.flagSet) }} />
+            : <span className="bannerDot" style={{ background: banner.color }} />}
+          {banner.text}
+        </div>
+      )}
+
+      {sheetOpen && (
+        <TileSheet key={selected} tile={tile} prop={prop} ownerProps={ownerProps}
+          ownerName={prop.owner >= 0 ? game.players[prop.owner].name : ""}
+          ownerColor={prop.owner >= 0 ? game.players[prop.owner].color : ""}
+          rentNow={tile.kind === "city" && prop.owner >= 0
+            ? rentOf(game, selected, game.lastDice[0] + game.lastDice[1]) : (tile.rent ?? 0)}
+          rentNext={nextRentOf(game, selected)} buildC={buildC}
+          showBuy={game.phase === "buy" && myTurn && selected === me.pos}
+          onBuy={() => { dispatch({ kind: "buy" }); setSheetOpen(false); }}
+          onDecline={() => { dispatch({ kind: "decline" }); setSheetOpen(false); }}
+          myProp={myProp && (game.phase === "roll" || game.phase === "end")}
+          canBuildHere={myProp && canBuild(game, me.id, selected)}
+          onBuild={() => dispatch({ kind: "build", tile: selected })}
+          onSell={() => dispatch({ kind: "sellHouse", tile: selected })}
+          missing={tile.set
+            ? TILES.filter((t, i) => t.set === tile.set && game.props[i].owner !== me.id).map((t) => t.name)
+            : []}
+          setLabel={tile.set ? SETS[tile.set].label : ""}
+          onClose={() => setSheetOpen(false)} />
+      )}
+
+      {game.phase !== "over" && (
+        <div className="actionBar">
+          {myTurn && game.phase === "roll" && <>
+            <button className="rollBtn" onClick={() => dispatch({ kind: "roll" })}>ارمي النرد</button>
+            <button className="ghostBtn" onClick={() => setTradeOpen(true)}>تريد</button>
+          </>}
+          {myTurn && game.phase === "buy" && <>
+            <button className="rollBtn" onClick={() => { dispatch({ kind: "buy" }); setSheetOpen(false); }}>
+              اشتري {TILES[me.pos].name} بـ ${TILES[me.pos].price}</button>
+            <button className="ghostBtn" onClick={() => { dispatch({ kind: "decline" }); setSheetOpen(false); }}>عدّي</button>
+          </>}
+          {myTurn && game.phase === "end" && <>
+            <button className="rollBtn" onClick={() => { dispatch({ kind: "endTurn" }); setSheetOpen(false); }}>انهي اللعب</button>
+            <button className="ghostBtn" onClick={() => setTradeOpen(true)}>تريد</button>
+          </>}
+          {myTurn && game.phase === "debt" && <span className="actionHint">فلوسك خلصت، مستنيين الإنقاذ أو الإفلاس</span>}
+          {!myTurn && <>
+            <span className="actionHint">دور {current.name}{current.bot ? "" : "، مستنيينه يلعب"}</span>
+            {timer.grant && current.id !== me.id && (
+              <button className="grantBtn" onClick={() => dispatch({ kind: "grant" })}>
+                {timer.grant === "disc" ? "اديله دقيقة زيادة عشان يرجع" : "اديله دقيقتين زيادة"}
+              </button>
+            )}
+          </>}
+        </div>
+      )}
 
       {debtor && (
         <Modal>
@@ -994,7 +1169,7 @@ export default function App() {
         </Modal>
       )}
 
-      {tradeOpen && myTurn && (
+      {tradeOpen && myTurn && (game.phase === "roll" || game.phase === "end") && (
         <TradeModal game={game} from={me.id} onClose={() => setTradeOpen(false)}
           onSend={(o) => { setTradeOpen(false); dispatch({ kind: "tradeOffer", offer: o }); }} />
       )}
@@ -1026,59 +1201,75 @@ export default function App() {
   );
 }
 
-// كارت البلد المختصر، بيدخل بقلبة وانزلاق
-function TileCard(props: {
+// كارت البلد الصغير: بيطلع تحت فوق شريط الأكشن لما تدوس على البلد
+function TileSheet(props: {
   tile: typeof TILES[number]; prop: { owner: number; houses: number };
-  ownerProps: { t: typeof TILES[number]; i: number }[]; ownerName: string;
-  rentTxt: string; buildC: number; showBuy: boolean;
+  ownerProps: { t: typeof TILES[number]; i: number }[]; ownerName: string; ownerColor: string;
+  rentNow: number; rentNext: number; buildC: number; showBuy: boolean;
   onBuy: () => void; onDecline: () => void;
   myProp: boolean; canBuildHere: boolean; onBuild: () => void; onSell: () => void;
+  missing: string[]; setLabel: string;
+  onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (ref.current && !reducedMotion()) {
-      gsap.fromTo(ref.current,
-        { rotateY: -55, x: 36, opacity: 0 },
-        { rotateY: 0, x: 0, opacity: 1, duration: 0.5, ease: "back.out(1.4)", transformPerspective: 800 });
+      gsap.fromTo(ref.current, { y: 46, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.32, ease: "back.out(1.5)" });
     }
   }, []);
   const { tile, prop } = props;
+  const isCity = tile.kind === "city";
   return (
-    <div className="card" ref={ref}>
-      <div className="cardHead"><span className="sun" /><span className="pyr" /><span className="pyr pyr2" /></div>
-      <div className="cardBody">
-        <div className="cardTitle">
-          {tile.set && <span className="flag big" style={{ background: flagBg(tile.set) }} />}
-          <h3>{tile.name}</h3>
-          {tile.price && <span className="price">${tile.price}</span>}
-        </div>
-        {tile.price
-          ? <>
-            <div className="chips"><span className="chip">{props.rentTxt}</span>
-              {prop.houses > 0 && <span className="chip">{prop.houses === 5 ? "فندق" : `${prop.houses} بيت`}</span>}</div>
-            <div className="rentRow"><span>المالك</span>
-              <b>{prop.owner >= 0 ? `${props.ownerName} · معاه ${props.ownerProps.length} بلد` : "لسه محدش"}</b></div>
-            {props.ownerProps.length > 0 && <div className="chips">
-              {props.ownerProps.map(({ t, i }) => <span key={i} className="chip">{t.name} <b>${t.price}</b></span>)}
-            </div>}
-          </>
-          : <p className="note">خانة خاصة.</p>}
-        {props.showBuy && (
-          <div className="cardBtns">
-            <button className="buyBtn" onClick={props.onBuy}>اشتري بـ ${tile.price}</button>
-            <button className="skipBtn" onClick={props.onDecline}>عدّي</button>
-          </div>
-        )}
-        {props.myProp && (
-          <div className="cardBtns wrap">
-            {props.canBuildHere &&
-              <button className="buyBtn" onClick={props.onBuild}>
-                ابني {prop.houses === 4 ? "فندق" : "بيت"} بـ ${props.buildC}</button>}
-            {prop.houses > 0 &&
-              <button className="skipBtn" onClick={props.onSell}>بيع بيت</button>}
-          </div>
-        )}
+    <div className="tileSheet" ref={ref} role="dialog" aria-label={tile.name}>
+      <button className="sheetClose" onClick={props.onClose} aria-label="اقفل">×</button>
+      <div className="cardTitle">
+        {tile.set && <span className="flag big" style={{ background: flagBg(tile.set) }} />}
+        <h3>{tile.name}</h3>
+        {tile.price && <span className="price">${tile.price}</span>}
       </div>
+      {tile.price ? (
+        <>
+          <div className="sheetRows">
+            {isCity && <span>الإيجار دلوقتي <b>${props.rentNow}</b></span>}
+            {tile.kind === "airport" && <span>الإيجار <b>من $25 لحد $200</b></span>}
+            {tile.kind === "utility" && <span>الإيجار <b>4 أضعاف النرد</b></span>}
+            {isCity && prop.houses < 5 && <>
+              <span>التطوير ({prop.houses === 4 ? "فندق" : "بيت"}) <b>${props.buildC}</b></span>
+              <span>الإيجار بعد التطوير <b>${props.rentNext}</b></span>
+            </>}
+            {prop.houses > 0 && <span>{prop.houses === 5 ? "عليها فندق" : `عليها ${prop.houses} بيت`}</span>}
+          </div>
+          <div className="rentRow"><span>المالك</span>
+            <b>{prop.owner >= 0
+              ? <><span className="bannerDot" style={{ background: props.ownerColor }} /> {props.ownerName} · معاه {props.ownerProps.length} بلد</>
+              : "لسه محدش"}</b></div>
+          {props.ownerProps.length > 0 && <div className="chips">
+            {props.ownerProps.map(({ t, i }) => <span key={i} className="chip">{t.name} <b>${t.price}</b></span>)}
+          </div>}
+        </>
+      ) : <p className="note">خانة خاصة.</p>}
+      {props.showBuy && (
+        <div className="cardBtns">
+          <button className="buyBtn" onClick={props.onBuy}>اشتري بـ ${tile.price}</button>
+          <button className="skipBtn" onClick={props.onDecline}>عدّي</button>
+        </div>
+      )}
+      {props.myProp && (props.canBuildHere || prop.houses > 0) && (
+        <div className="cardBtns wrap">
+          {props.canBuildHere &&
+            <button className="buyBtn" onClick={props.onBuild}>
+              طوّر: ابني {prop.houses === 4 ? "فندق" : "بيت"} بـ ${props.buildC} والإيجار يبقى ${props.rentNext}</button>}
+          {prop.houses > 0 &&
+            <button className="skipBtn" onClick={props.onSell}>بيع بيت</button>}
+        </div>
+      )}
+      {props.myProp && isCity && prop.houses < 5 && props.missing.length > 0 && (
+        <p className="sheetLock">ناقصك {props.missing.join(" و")} عشان تطوّر — كمل مجموعة {props.setLabel} الأول</p>
+      )}
+      {props.myProp && isCity && !props.canBuildHere && prop.houses < 5 && props.missing.length === 0 && (
+        <p className="sheetLock">المجموعة كاملة، بس التطوير واقف دلوقتي (فلوس أو بناء متساوي)</p>
+      )}
     </div>
   );
 }
