@@ -9,7 +9,7 @@ import { createGame } from "../game/engine";
 const now = 1_700_000_000_000;
 
 function hostSave(): HostSave {
-  const room = createRoom("ABC123", 3, false, { key: "admin-key", name: "يوسف" });
+  const room = createRoom("ABC123", { key: "admin-key", name: "يوسف" });
   joinRoom(room, { key: "g1", name: "عمر" });
   room.phase = "playing";
   const game = createGame(

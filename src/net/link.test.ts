@@ -6,12 +6,9 @@ import {
 } from "./link";
 
 describe("عنوان السيرفر", () => {
-  it("الافتراضي placeholder Cloudflare لحد ما يتحط العنوان النهائي", () => {
-    // في بيئة الاختبار مفيش localhost، فالافتراضي هو الـ placeholder
-    // واللعبة لازم تقول إنه لسه متظبطش بدل ما تعلّق في الاتصال.
-    // لما يتحط العنوان النهائي في config.ts حدّث الاختبار ده معاه.
+  it("العنوان النهائي لسيرفر Cloudflare متظبط", () => {
     expect(SERVER_URL).toBe("wss://qadat-sohab.tameryoussef051.workers.dev");
-    expect(SERVER_CONFIGURED).toBe(false);
+    expect(SERVER_CONFIGURED).toBe(true);
   });
 });
 

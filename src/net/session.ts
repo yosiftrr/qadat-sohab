@@ -79,6 +79,13 @@ export function decideRestore(session: Session | null, inviteCode: string, saved
 // والتايمر يتصفّر عشان الدور ميخلصش على طول بعد الريفريش.
 export function reviveHostSave(save: HostSave, adminKey: string, now = Date.now()): HostSave {
   const room: RoomState = structuredClone(save.room);
+  // جلسات قديمة من قبل ما نشيل تحديد العدد: capacity/botsEnabled مبقوش موجودين
+  const legacy = room as RoomState & { capacity?: number; botsEnabled?: boolean };
+  if (typeof room.botCount !== "number") {
+    room.botCount = legacy.botsEnabled
+      ? Math.max(0, (legacy.capacity ?? 4) - room.members.length) : 0;
+  }
+  delete legacy.capacity; delete legacy.botsEnabled;
   room.members.forEach((m) => { m.connected = m.key === adminKey; });
   const game: GameState | null = save.game ? structuredClone(save.game) : null;
   if (game) {

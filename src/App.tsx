@@ -13,6 +13,7 @@ import {
   type RoomState, type Snapshot, type ClientAction, type ClientMessage, type HostMessage,
   makeRoomCode, normalizeCode, createRoom, joinRoom, setConnected,
   connectedHumans, canStart, startSeats, backToWaiting, authorizeAction,
+  setBotCount, maxBots, MAX_PLAYERS,
 } from "./net/room";
 import {
   SESSION_KEY, HELLO_RETRY_MS, CONNECT_SLOW_MS, JOIN_TIMEOUT_MS, makeSession, parseSession,
@@ -316,8 +317,6 @@ export default function App() {
   const [choice, setChoice] = useState<"create" | "join">(
     new URLSearchParams(location.search).get("room") ? "join" : "create",
   );
-  const [capacity, setCapacity] = useState<2 | 3 | 4>(4);
-  const [botsEnabled, setBotsEnabled] = useState(false);
   const inviteCode = normalizeCode(new URLSearchParams(location.search).get("room") ?? "");
   const [joinCode, setJoinCode] = useState(inviteCode);
   const [snap, setSnap] = useState<Snapshot | null>(null);
@@ -804,8 +803,14 @@ export default function App() {
     if (!authorizeAction(h.room, h.game, actorKey, action)) return;
     const actor = h.game?.players.find((p) => p.key === actorKey);
     switch (action.kind) {
+      case "setBots": {
+        setBotCount(h.room, action.botCount);
+        broadcast();
+        return;
+      }
       case "start": {
         h.room.members = h.room.members.filter((m) => m.connected || m.admin);
+        setBotCount(h.room, action.botCount);
         h.room.phase = "playing";
         h.game = createGame(startSeats(h.room, BOT_NAMES));
         h.offer = null; h.chat = []; h.diceSeq = 0; h.focusTile = 9; h.pendingDouble = false;
@@ -1005,7 +1010,7 @@ export default function App() {
     setError(""); setJoinFailed(null); setCreateFailed(false); setConnecting(true);
     const code = restore ? restore.code : makeRoomCode();
     const save = restore?.host ? reviveHostSave(restore.host, myKey) : null;
-    const room = save?.room ?? createRoom(code, capacity, botsEnabled, { key: myKey, name: displayName });
+    const room = save?.room ?? createRoom(code, { key: myKey, name: displayName });
     const h: HostCtx = {
       link: null, presence: new Presence(), room, game: save?.game ?? null,
       timer: save?.timer ?? { endsAt: 0, grant: null, grantEndsAt: 0 },
@@ -1246,26 +1251,10 @@ export default function App() {
             </div>
             {choice === "create" ? (
               <>
-                <div className="field">عدد اللاعبين
-                  <div className="segRow">
-                    {([2, 3, 4] as const).map((n) => (
-                      <button key={n} className={`segBtn ${capacity === n ? "sel" : ""}`}
-                        onClick={() => setCapacity(n)}>{n}</button>
-                    ))}
-                  </div>
-                </div>
-                <div className="field">بوتس تكمل الكراسي الفاضية؟
-                  <div className="segRow">
-                    <button className={`segBtn ${!botsEnabled ? "sel" : ""}`}
-                      onClick={() => setBotsEnabled(false)}>لأ</button>
-                    <button className={`segBtn ${botsEnabled ? "sel" : ""}`}
-                      onClick={() => setBotsEnabled(true)}>أيوه</button>
-                  </div>
-                </div>
                 <button className="bigBtn" disabled={connecting} onClick={() => createRoomServer()}>
                   {connecting ? "بنعمل الأوضة..." : "اعمل الأوضة"}
                 </button>
-                <p className="note">هتاخد كود تبعته لصحابك، واللعبة مش هتبدأ غير لما تكونوا اتنين على الأقل وتدوس انت ابدأ.</p>
+                <p className="note">هتاخد كود تبعته لصحابك، واللي يخش براحته لحد 4 لعيبة. انت اللي بتبدأ اللعبة وقت ما الكل يبقى جاهز، وساعتها تختار عايز بوتس ولا لأ.</p>
               </>
             ) : (
               <>
@@ -1309,11 +1298,13 @@ export default function App() {
 
   if (room.phase === "waiting") {
     const connected = connectedHumans(room);
-    const emptySeats = room.capacity - room.members.length;
+    const botsMax = maxBots(room);
+    const botCount = Math.min(room.botCount, botsMax);
+    const totalPlayers = connected.length + botCount;
     return (
       <div className="page" ref={screenRef}>
         <header className="top">
-          <div><h1>{GAME_NAME}</h1><div className="sub">أوضة {room.capacity} لاعبين{room.botsEnabled ? " · البوتس هتكمل الكراسي" : ""}</div></div>
+          <div><h1>{GAME_NAME}</h1><div className="sub">اللي يخش براحته لحد {MAX_PLAYERS} لعيبة{botCount > 0 ? ` · معانا ${botCount} بوت` : ""}</div></div>
           <button className="pill ghost" onClick={() => { const on = muted; setSoundOn(on); setMuted(!on); if (on) playSound("turn"); }}>{muted ? "الصوت مقفول" : "الصوت شغال"}</button>
           <button className="pill ghost" onClick={leaveRoom}>اخرج</button>
         </header>
@@ -1331,23 +1322,44 @@ export default function App() {
                   {!m.connected && <span className="disc">disconnected · غير متصل</span>}
                 </div>
               ))}
-              {Array.from({ length: Math.max(emptySeats, 0) }, (_, i) => (
-                <div key={i} className="waitRow empty">
-                  {room.botsEnabled ? "كرسي فاضي، بوت هيكمله" : "مستنيين صاحبك يدخل بالكود..."}
+              {Array.from({ length: botCount }, (_, i) => (
+                <div key={`bot-${i}`} className="waitRow">
+                  <span className="avatar sm" style={{ background: PLAYER_COLORS[(room.members.length + i) % PLAYER_COLORS.length] }}><i /><i /></span>
+                  <b>بوت</b>
+                  <span className="chip">بوت</span>
                 </div>
               ))}
+              {room.members.length < MAX_PLAYERS && (
+                <div className="waitRow empty">مستنيين صحابك يدخلوا بالكود...</div>
+              )}
             </div>
             {hostGone && <p className="errorNote">الاتصال بالأدمن اتقطع، بنحاول نرجع...</p>}
             {isAdmin ? (
               <>
-                <button className="bigBtn" disabled={!canStart(room, myKey)}
-                  onClick={() => dispatch({ kind: "start" })}>
-                  ابدأ اللعبة ({connected.length}/{room.capacity})
+                <div className="field">عايز بوتس تلعب معاكم؟
+                  <div className="segRow">
+                    <button className={`segBtn ${botCount === 0 ? "sel" : ""}`}
+                      onClick={() => dispatch({ kind: "setBots", botCount: 0 })}>لأ، من غير بوتس</button>
+                    <button className={`segBtn ${botCount > 0 ? "sel" : ""}`} disabled={botsMax === 0}
+                      onClick={() => dispatch({ kind: "setBots", botCount: Math.max(1, botCount) })}>أيوه</button>
+                  </div>
+                </div>
+                {botCount > 0 && (
+                  <div className="field">كام بوت؟
+                    <div className="segRow">
+                      {Array.from({ length: botsMax }, (_, i) => i + 1).map((n) => (
+                        <button key={n} className={`segBtn ${botCount === n ? "sel" : ""}`}
+                          onClick={() => dispatch({ kind: "setBots", botCount: n })}>{n}</button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <button className="bigBtn" disabled={!canStart(room, myKey, botCount)}
+                  onClick={() => dispatch({ kind: "start", botCount })}>
+                  ابدأ اللعبة ({totalPlayers} لعيبة)
                 </button>
-                {connected.length < 2 && !room.botsEnabled &&
-                  <p className="note">اللعبة مش هتبدأ غير لما صاحبك يدخل بالكود وتكونوا اتنين على الأقل.</p>}
-                {connected.length < 2 && room.botsEnabled &&
-                  <p className="note">تقدر تبدأ دلوقتي لوحدك والبوت هيكمل الكرسي، أو تستنى صاحبك يدخل.</p>}
+                {totalPlayers < 2 &&
+                  <p className="note">لسه محتاج لاعب كمان: استنى صاحبك يدخل بالكود، أو اختار بوت من فوق.</p>}
               </>
             ) : (
               <p className="waitingNote">مستنيين الأدمن يبدأ اللعبة...</p>

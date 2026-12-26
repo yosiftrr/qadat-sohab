@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   makeRoomCode, normalizeCode, createRoom, joinRoom, setConnected,
-  canStart, startSeats, backToWaiting, authorizeAction,
+  canStart, startSeats, backToWaiting, authorizeAction, setBotCount, maxBots, MAX_PLAYERS,
 } from "./room";
 import { createGame } from "../game/engine";
 
@@ -16,34 +16,53 @@ describe("room code", () => {
 });
 
 describe("waiting room", () => {
-  it("admin alone can start right away when bots are enabled, but not without bots", () => {
-    expect(canStart(createRoom("ABC123", 4, true, admin), admin.key)).toBe(true);
-    expect(canStart(createRoom("ABC123", 4, false, admin), admin.key)).toBe(false);
+  it("room is created with no chosen size and no bots by explicit default", () => {
+    const room = createRoom("ABC123", admin);
+    expect(room.botCount).toBe(0);
+    expect(canStart(room, admin.key)).toBe(false); // لوحده ومن غير بوتس مينفعش
+    expect(canStart(room, admin.key, 1)).toBe(true); // اختار بوت وقت البدء
   });
-  it("starts only by admin once at least 2 are in", () => {
-    const room = createRoom("ABC123", 3, false, admin);
+  it("anyone can join freely up to 4, the fifth is rejected clearly", () => {
+    const room = createRoom("ABC123", admin);
+    for (const [key, name] of [["g1", "عمر"], ["g2", "كريم"], ["g3", "نور"]]) {
+      expect(joinRoom(room, { key, name }).ok).toBe(true);
+    }
+    expect(room.members).toHaveLength(MAX_PLAYERS);
+    const fifth = joinRoom(room, { key: "g4", name: "سامي" });
+    expect(fifth.ok).toBe(false);
+    if (!fifth.ok) expect(fifth.reason).toContain("كاملة");
+  });
+  it("admin starts whenever ready, guests cannot, total must be at least 2", () => {
+    const room = createRoom("ABC123", admin);
     expect(joinRoom(room, { key: "g1", name: "عمر" }).ok).toBe(true);
     expect(canStart(room, "g1")).toBe(false); // ضيف مش أدمن
-    expect(canStart(room, admin.key)).toBe(true);
+    expect(canStart(room, admin.key)).toBe(true); // اتنين بشر، صفر بوتس
+    expect(canStart(room, admin.key, 3)).toBe(false); // الإجمالي هيعدي 4
   });
-  it("room closes at chosen capacity 2/3/4", () => {
-    const room = createRoom("ABC123", 2, false, admin);
-    expect(joinRoom(room, { key: "g1", name: "عمر" }).ok).toBe(true);
-    const third = joinRoom(room, { key: "g2", name: "كريم" });
-    expect(third.ok).toBe(false);
+  it("bot count is chosen at start time and clamps as humans join", () => {
+    const room = createRoom("ABC123", admin);
+    expect(maxBots(room)).toBe(3);
+    expect(setBotCount(room, 3)).toBe(3);
+    joinRoom(room, { key: "g1", name: "عمر" });
+    expect(room.botCount).toBe(2); // دخل بشر، البوتس قلت لوحدها
+    joinRoom(room, { key: "g2", name: "كريم" });
+    joinRoom(room, { key: "g3", name: "نور" });
+    expect(room.botCount).toBe(0);
+    expect(setBotCount(room, 2)).toBe(0); // الأوضة كاملة بشر
   });
-  it("bots only fill empty seats at start when enabled, never for a solo admin", () => {
-    const withBots = createRoom("ABC123", 4, true, admin);
-    joinRoom(withBots, { key: "g1", name: "عمر" });
-    const seats = startSeats(withBots, ["عمر", "كريم", "نور"]);
+  it("seats are the connected humans plus exactly the chosen bots", () => {
+    const room = createRoom("ABC123", admin);
+    joinRoom(room, { key: "g1", name: "عمر" });
+    setBotCount(room, 2);
+    const seats = startSeats(room, ["عمر", "كريم", "نور"]);
     expect(seats).toHaveLength(4);
     expect(seats.filter((s) => s.bot)).toHaveLength(2);
-    const noBots = createRoom("ABC123", 4, false, admin);
-    joinRoom(noBots, { key: "g1", name: "عمر" });
-    expect(startSeats(noBots, ["عمر"])).toHaveLength(2);
+    setBotCount(room, 0); // «لأ، من غير بوتس» اختيار صريح
+    expect(startSeats(room, ["عمر"])).toHaveLength(2);
+    expect(startSeats(room, ["عمر"], 1).filter((s) => s.bot)).toHaveLength(1);
   });
   it("disconnected guest rejoins the same seat by key or by name", () => {
-    const room = createRoom("ABC123", 4, false, admin);
+    const room = createRoom("ABC123", admin);
     joinRoom(room, { key: "g1", name: "عمر" });
     setConnected(room, "g1", false);
     const back = joinRoom(room, { key: "new-key", name: "عمر" });
@@ -52,7 +71,7 @@ describe("waiting room", () => {
     expect(room.members[1].connected).toBe(true);
   });
   it("new guests cannot join after the game started", () => {
-    const room = createRoom("ABC123", 4, false, admin);
+    const room = createRoom("ABC123", admin);
     joinRoom(room, { key: "g1", name: "عمر" });
     room.phase = "playing";
     expect(joinRoom(room, { key: "late", name: "متأخر" }).ok).toBe(false);
@@ -61,7 +80,7 @@ describe("waiting room", () => {
     expect(joinRoom(room, { key: "g1", name: "عمر" }).ok).toBe(true);
   });
   it("play again returns everyone to the same room waiting screen", () => {
-    const room = createRoom("ABC123", 4, false, admin);
+    const room = createRoom("ABC123", admin);
     joinRoom(room, { key: "g1", name: "عمر" });
     room.phase = "playing";
     backToWaiting(room);
@@ -74,7 +93,7 @@ describe("waiting room", () => {
 
 describe("action authorization (host validates guests)", () => {
   const setup = () => {
-    const room = createRoom("ABC123", 2, false, admin);
+    const room = createRoom("ABC123", admin);
     joinRoom(room, { key: "g1", name: "عمر" });
     room.phase = "playing";
     const game = createGame(
@@ -98,6 +117,16 @@ describe("action authorization (host validates guests)", () => {
     expect(authorizeAction(room, game, admin.key, { kind: "bankrupt" })).toBe(true);
     expect(authorizeAction(room, game, "g1", { kind: "bankrupt" })).toBe(false);
     expect(authorizeAction(room, game, "g1", { kind: "bail" })).toBe(true);
+  });
+  it("only the admin chooses bots and starts, in the waiting room", () => {
+    const room = createRoom("ABC123", admin);
+    joinRoom(room, { key: "g1", name: "عمر" });
+    expect(authorizeAction(room, null, "g1", { kind: "setBots", botCount: 1 })).toBe(false);
+    expect(authorizeAction(room, null, admin.key, { kind: "setBots", botCount: 1 })).toBe(true);
+    expect(authorizeAction(room, null, "g1", { kind: "start", botCount: 0 })).toBe(false);
+    expect(authorizeAction(room, null, admin.key, { kind: "start", botCount: 0 })).toBe(true);
+    room.phase = "playing";
+    expect(authorizeAction(room, null, admin.key, { kind: "setBots", botCount: 1 })).toBe(false);
   });
   it("play again only after the game is over", () => {
     const { room, game } = setup();

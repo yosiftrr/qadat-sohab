@@ -12,12 +12,13 @@ export interface Member {
 
 export type RoomPhase = "waiting" | "playing";
 
+export const MAX_PLAYERS = 4; // سقف اللعبة، مش عدد بيختاره الأدمن
+
 export interface RoomState {
   code: string;
-  capacity: 2 | 3 | 4;
-  botsEnabled: boolean;
   phase: RoomPhase;
   members: Member[];
+  botCount: number; // الأدمن بيختاره في شاشة الانتظار وقت البدء، صفر = من غير بوتس
 }
 
 export const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // من غير حروف بتتلخبط
@@ -29,9 +30,11 @@ export function makeRoomCode(rng = Math.random): string {
 export const normalizeCode = (raw: string) =>
   raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
 
-export function createRoom(code: string, capacity: 2 | 3 | 4, botsEnabled: boolean, admin: { key: string; name: string }): RoomState {
+// الأوضة بتتعمل من غير تحديد عدد: اللي يخش براحته لحد MAX_PLAYERS،
+// والأدمن يبدأ وقت ما الكل يبقى جاهز ويختار البوتس ساعتها.
+export function createRoom(code: string, admin: { key: string; name: string }): RoomState {
   return {
-    code, capacity, botsEnabled, phase: "waiting",
+    code, phase: "waiting", botCount: 0,
     members: [{ key: admin.key, name: admin.name, admin: true, connected: true }],
   };
 }
@@ -41,7 +44,7 @@ export type JoinResult =
   | { ok: false; reason: string };
 
 // ضيف بيدخل بالكود. لو كان موجود قبل كده (نفس المفتاح، أو نفس الاسم وهو
-// disconnected) بيرجع مكانه. الأوضة بتقفل عند العدد المختار.
+// disconnected) بيرجع مكانه. الأوضة بتستقبل لحد MAX_PLAYERS طول ما اللعبة مبدأتش.
 export function joinRoom(room: RoomState, guest: { key: string; name: string }): JoinResult {
   const byKey = room.members.find((m) => m.key === guest.key);
   if (byKey) {
@@ -56,8 +59,9 @@ export function joinRoom(room: RoomState, guest: { key: string; name: string }):
     return { ok: true, rejoined: true };
   }
   if (room.phase === "playing") return { ok: false, reason: "اللعبة بدأت خلاص، استنى الجولة الجاية" };
-  if (room.members.length >= room.capacity) return { ok: false, reason: "الأوضة كاملة" };
+  if (room.members.length >= MAX_PLAYERS) return { ok: false, reason: "الأوضة كاملة، فيها 4 لعيبة خلاص" };
   room.members.push({ key: guest.key, name: guest.name, admin: false, connected: true });
+  clampBotCount(room); // دخل بشر جديد، البوتس المختارة متزودش الإجمالي عن السقف
   return { ok: true, rejoined: false };
 }
 
@@ -68,23 +72,37 @@ export function setConnected(room: RoomState, key: string, connected: boolean) {
 
 export const connectedHumans = (room: RoomState) => room.members.filter((m) => m.connected);
 
-// الأدمن بس اللي يبدأ. من غير بوتس لازم يكونوا اتنين على الأقل،
-// ولو البوتس مفعلة يقدر يبدأ لوحده على طول والبوتس تكمل الكراسي.
-export function canStart(room: RoomState, byKey: string): boolean {
-  const me = room.members.find((m) => m.key === byKey);
-  const humans = connectedHumans(room).length;
-  return room.phase === "waiting" && !!me?.admin && (room.botsEnabled ? humans >= 1 : humans >= 2);
+// أكتر عدد بوتس ينفع دلوقتي: السقف ناقص البشر الموجودين
+export const maxBots = (room: RoomState) =>
+  Math.max(0, MAX_PLAYERS - connectedHumans(room).length);
+
+export function clampBotCount(room: RoomState): number {
+  room.botCount = Math.min(Math.max(0, Math.floor(room.botCount) || 0), maxBots(room));
+  return room.botCount;
 }
 
-export function startSeats(room: RoomState, botNames: string[]): { name: string; bot: boolean; key: string }[] {
+export function setBotCount(room: RoomState, count: number): number {
+  room.botCount = count;
+  return clampBotCount(room);
+}
+
+// الأدمن بس اللي يبدأ، وقت ما يحب، بشرط الإجمالي (بشر + بوتس) اتنين على الأقل
+// وميعديش السقف. صفر بوتس اختيار صريح عادي.
+export function canStart(room: RoomState, byKey: string, botCount = room.botCount): boolean {
+  const me = room.members.find((m) => m.key === byKey);
+  const humans = connectedHumans(room).length;
+  const bots = Math.floor(botCount);
+  return room.phase === "waiting" && !!me?.admin && humans >= 1
+    && Number.isInteger(botCount) && bots >= 0
+    && humans + bots >= 2 && humans + bots <= MAX_PLAYERS;
+}
+
+export function startSeats(room: RoomState, botNames: string[], botCount = room.botCount): { name: string; bot: boolean; key: string }[] {
   const humans = connectedHumans(room).map((m) => ({ name: m.name, bot: false, key: m.key }));
   const seats = [...humans];
-  if (room.botsEnabled) {
-    let bi = 0;
-    while (seats.length < room.capacity) {
-      seats.push({ name: `بوت · ${botNames[bi % botNames.length]}`, bot: true, key: `bot-${bi}` });
-      bi++;
-    }
+  const bots = Math.min(Math.max(0, Math.floor(botCount) || 0), MAX_PLAYERS - seats.length);
+  for (let bi = 0; bi < bots; bi++) {
+    seats.push({ name: `بوت · ${botNames[bi % botNames.length]}`, bot: true, key: `bot-${bi}` });
   }
   return seats;
 }
@@ -93,6 +111,7 @@ export function startSeats(room: RoomState, botNames: string[]): { name: string;
 export function backToWaiting(room: RoomState) {
   room.phase = "waiting";
   room.members = room.members.filter((m) => m.connected || m.admin);
+  clampBotCount(room);
 }
 
 // --- بروتوكول الرسائل ---
@@ -112,7 +131,8 @@ export type ClientAction =
   | { kind: "grant" }
   | { kind: "chat"; phrase: string }
   | { kind: "playAgain" }
-  | { kind: "start" };
+  | { kind: "setBots"; botCount: number }
+  | { kind: "start"; botCount: number };
 
 export type ClientMessage =
   | { type: "hello"; key: string; name: string }
@@ -146,7 +166,8 @@ export function authorizeAction(
 ): boolean {
   const member = room.members.find((m) => m.key === actorKey);
   if (!member || !member.connected) return false;
-  if (action.kind === "start") return canStart(room, actorKey);
+  if (action.kind === "start") return canStart(room, actorKey, action.botCount);
+  if (action.kind === "setBots") return room.phase === "waiting" && !!member.admin;
   if (action.kind === "chat" || action.kind === "playAgain" || action.kind === "grant") {
     return action.kind !== "playAgain" || game?.phase === "over";
   }
