@@ -307,3 +307,5 @@ button:active{transform:scale(.96)}
   .colorKeyItem{padding:5px 11px;font-size:13px}
   .actionHint{font-size:14px}
 }
+
+.dealCentreBtn{border-color:var(--amber);color:var(--amber);font-weight:800}

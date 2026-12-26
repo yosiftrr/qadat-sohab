@@ -407,9 +407,6 @@ export default function App() {
   const me = game?.players.find((p) => p.key === myKey) ?? null;
   const myTurn = !!game && !!me && game.turn === me.id && me.alive && game.phase !== "over";
   useEffect(() => {
-    if (myTurn && game?.phase === "buy" && me) { setSelected(me.pos); setSheetOpen(true); }
-  }, [myTurn, game?.phase]); // eslint-disable-line
-  useEffect(() => {
     const btn = document.querySelector(".rollBtn");
     if (btn && myTurn && game?.phase === "roll" && !reducedMotion()) {
       const tween = gsap.to(btn, { scale: 1.06, duration: 0.55, yoyo: true, repeat: -1, ease: "sine.inOut" });
@@ -1091,6 +1088,9 @@ export default function App() {
                 </button>
                 <button className="ghostBtn centreBtn" onClick={() => dispatch({ kind: "decline" })}>عدّي</button>
               </div>
+            )}
+            {game.phase !== "over" && (
+              <button className="ghostBtn centreBtn dealCentreBtn" onClick={() => setTradeOpen(true)}>اعمل ديل</button>
             )}
             {myTurn && game.phase === "end" && (
               <button className="rollBtn centreBtn" onClick={() => { dispatch({ kind: "endTurn" }); setSheetOpen(false); }}>انهي اللعب</button>
