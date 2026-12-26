@@ -97,28 +97,8 @@ export function reviveHostSave(save: HostSave, adminKey: string, now = Date.now(
 
 // --- إعادة محاولة الدخول ---
 export const HELLO_RETRY_MS = 1500; // إعادة إرسال hello لحد ما يوصل snapshot
-export const CONN_STUCK_MS = 8000; // اتصال مفتحش في الوقت ده = جرّب اتصال جديد
 export const JOIN_TIMEOUT_MS = 25000; // بعد كده نعرض خطأ وزرار إعادة محاولة
 
 export function joinTimedOut(startedAt: number, now: number): boolean {
   return now - startedAt >= JOIN_TIMEOUT_MS;
 }
-export function connStuck(openedAt: number | null, connStartedAt: number, now: number): boolean {
-  return openedAt === null && now - connStartedAt >= CONN_STUCK_MS;
-}
-// باك أوف إعادة الاتصال أثناء اللعب: 1.5 ثانية وتزيد لحد 5 ثواني
-export function reconnectDelayMs(retries: number): number {
-  return Math.min(1500 + retries * 700, 5000);
-}
-
-// STUN/TURN عشان الاتصال يعدّي من شبكات الموبايل والراوترات الصعبة
-export const ICE_SERVERS: RTCIceServer[] = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
-  { urls: "stun:stun.cloudflare.com:3478" },
-  {
-    urls: ["turn:eu-0.turn.peerjs.com:3478", "turn:us-0.turn.peerjs.com:3478"],
-    username: "peerjs",
-    credential: "peerjsp",
-  },
-];

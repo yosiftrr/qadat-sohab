@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   makeSession, parseSession, decideRestore, reviveHostSave,
-  joinTimedOut, connStuck, reconnectDelayMs, JOIN_TIMEOUT_MS, type HostSave,
+  joinTimedOut, JOIN_TIMEOUT_MS, type HostSave,
 } from "./session";
 import { createRoom, joinRoom } from "./room";
 import { createGame } from "../game/engine";
@@ -86,14 +86,5 @@ describe("join retry timing", () => {
   it("times out only after the join deadline", () => {
     expect(joinTimedOut(now, now + JOIN_TIMEOUT_MS - 1)).toBe(false);
     expect(joinTimedOut(now, now + JOIN_TIMEOUT_MS)).toBe(true);
-  });
-  it("a connection that never opens is stuck, an opened one is not", () => {
-    expect(connStuck(null, now, now + 9000)).toBe(true);
-    expect(connStuck(now + 1000, now, now + 9000)).toBe(false);
-  });
-  it("reconnect backoff grows and caps", () => {
-    expect(reconnectDelayMs(0)).toBe(1500);
-    expect(reconnectDelayMs(3)).toBeGreaterThan(reconnectDelayMs(0));
-    expect(reconnectDelayMs(50)).toBe(5000);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  makeRoomCode, normalizeCode, peerIdForCode, createRoom, joinRoom, setConnected,
+  makeRoomCode, normalizeCode, createRoom, joinRoom, setConnected,
   canStart, startSeats, backToWaiting, authorizeAction,
 } from "./room";
 import { createGame } from "../game/engine";
@@ -8,10 +8,9 @@ import { createGame } from "../game/engine";
 const admin = { key: "admin-key", name: "يوسف" };
 
 describe("room code", () => {
-  it("is 6 easy characters and maps to a peer id", () => {
+  it("is 6 easy characters", () => {
     const code = makeRoomCode(() => 0.5);
     expect(code).toHaveLength(6);
-    expect(peerIdForCode(code)).toBe(`qadat-sohab-${code}`);
     expect(normalizeCode(" ab-c123 ")).toBe("ABC123");
   });
 });

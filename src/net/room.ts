@@ -26,7 +26,6 @@ export function makeRoomCode(rng = Math.random): string {
   for (let i = 0; i < 6; i++) code += CODE_ALPHABET[Math.floor(rng() * CODE_ALPHABET.length)];
   return code;
 }
-export const peerIdForCode = (code: string) => `qadat-sohab-${code.toUpperCase()}`;
 export const normalizeCode = (raw: string) =>
   raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
 
