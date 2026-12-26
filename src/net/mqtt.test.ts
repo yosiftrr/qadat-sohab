@@ -62,3 +62,48 @@ describe("الحضور بالـ heartbeat", () => {
     expect(p.isPresent("k", PRESENCE_TIMEOUT_MS + 3000)).toBe(true);
   });
 });
+
+import { Dedupe, decodeEnvelope, encodeEnvelope, publishToAll } from "./mqtt";
+
+describe("ظرف الرسالة وإلغاء التكرار بين البروكرز", () => {
+  const env = (seq: number, from = "guest-1") => ({
+    id: `${from}:${seq}:x`, from, seq, body: `{"n":${seq}}`,
+  });
+  it("الظرف بيعدي رايح جاي والبايظ بيترفض", () => {
+    expect(decodeEnvelope(encodeEnvelope(env(3)))).toEqual(env(3));
+    expect(decodeEnvelope("مش json")).toBeNull();
+    expect(decodeEnvelope(JSON.stringify({ from: "k", msg: {} }))).toBeNull();
+  });
+  it("نفس الرسالة من 3 بروكرز تتنفذ مرة واحدة بس", () => {
+    const d = new Dedupe();
+    expect(d.accept(env(1))).toBe(true);
+    expect(d.accept(env(1))).toBe(false);
+    expect(d.accept(env(1))).toBe(false);
+    expect(d.accept(env(2))).toBe(true);
+  });
+  it("رسالة قديمة وصلت متأخر من بروكر بطيء بتترمي", () => {
+    const d = new Dedupe();
+    expect(d.accept(env(5))).toBe(true); // snapshot جديد من بروكر سريع
+    expect(d.accept(env(4))).toBe(false); // snapshot قديم من بروكر بطيء
+    expect(d.accept(env(6))).toBe(true);
+  });
+  it("كل مرسل ليه تسلسله لوحده", () => {
+    const d = new Dedupe();
+    expect(d.accept(env(10, "guest-1"))).toBe(true);
+    expect(d.accept(env(1, "guest-2"))).toBe(true);
+    expect(d.accept(env(2, "guest-2"))).toBe(true);
+    expect(d.accept(env(9, "guest-1"))).toBe(false);
+  });
+  it("النشر بيروح لكل المتصلين بس وبيعدي اللي وقع", () => {
+    const sent: string[] = [];
+    const mk = (connected: boolean, name: string) => ({
+      connected,
+      publish: (_t: string, p: string) => { sent.push(`${name}:${p}`); },
+    });
+    const broken = { connected: true, publish: () => { throw new Error("down"); } };
+    const n = publishToAll([mk(true, "a"), mk(false, "b"), broken, mk(true, "c")], "t", "hello");
+    expect(n).toBe(2);
+    expect(sent).toEqual(["a:hello", "c:hello"]);
+    expect(publishToAll([mk(false, "x")], "t", "hello")).toBe(0);
+  });
+});
