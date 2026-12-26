@@ -123,12 +123,12 @@ const PlayerCard = memo(function PlayerCard({ p, active, propsCount, isMe }: {
           {
             x: gsap.utils.random(-70, 70), y: gsap.utils.random(-90, -30),
             rotation: gsap.utils.random(-180, 180), opacity: 0,
-            duration: gsap.utils.random(0.7, 1.1), ease: "power2.out",
+            duration: gsap.utils.random(1.2, 1.7), ease: "power2.out",
             onComplete: () => coin.remove(),
           });
       }
     }
-    const t = setTimeout(() => setFloaters((f) => f.filter((x) => x.id !== id)), 1500);
+    const t = setTimeout(() => setFloaters((f) => f.filter((x) => x.id !== id)), 3400);
     return () => clearTimeout(t);
   }, [p.cash]);
   useEffect(() => {

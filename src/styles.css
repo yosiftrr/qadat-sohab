@@ -152,13 +152,16 @@ aside{display:flex;flex-direction:column;gap:14px}
 button{transition:transform .12s ease,opacity .12s ease}
 button:active{transform:scale(.96)}
 .player{position:relative;overflow:visible;cursor:default}
-.floater{position:absolute;inset-inline-end:16px;top:-6px;font-weight:900;font-size:18px;
-  pointer-events:none;animation:floatUp 1.5s ease-out forwards;z-index:6}
+.floater{position:absolute;inset-inline-end:12px;top:-14px;font-weight:900;font-size:22px;
+  background:#0A2126;border:1px solid currentColor;border-radius:999px;padding:3px 14px;
+  pointer-events:none;animation:floatUp 3.4s ease-out forwards;z-index:6}
 .floater.good{color:var(--mint)}
 .floater.bad{color:var(--coral)}
 @keyframes floatUp{0%{opacity:0;transform:translateY(10px) scale(.8)}
-  20%{opacity:1;transform:translateY(0) scale(1.15)}
-  100%{opacity:0;transform:translateY(-42px) scale(1)}}
+  12%{opacity:1;transform:translateY(0) scale(1.15)}
+  25%{transform:translateY(-4px) scale(1)}
+  78%{opacity:1;transform:translateY(-16px) scale(1)}
+  100%{opacity:0;transform:translateY(-30px) scale(1)}}
 .coin{position:absolute;inset-inline-start:34px;top:16px;width:15px;height:15px;border-radius:50%;
   background:radial-gradient(circle at 35% 35%,#FFE9A8,var(--amber) 65%,#C98F1B);
   border:1px solid #8A6410;pointer-events:none;z-index:6}
