@@ -18,6 +18,10 @@ import {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const reducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const FLAG_CODE: Record<keyof typeof SETS, string> = {
+  BR: "br", EG: "eg", IT: "it", DE: "de", CN: "cn", FR: "fr", UK: "gb", US: "us",
+};
+const flagImg = (set: keyof typeof SETS) => `https://flagcdn.com/w320/${FLAG_CODE[set]}.png`;
 const flagBg = (set: keyof typeof SETS) => {
   const s = SETS[set];
   const stops = s.flag.map((c, k) => `${c} ${k * 100 / s.flag.length}% ${(k + 1) * 100 / s.flag.length}%`).join(",");
@@ -1100,16 +1104,21 @@ export default function App() {
               const t = TILES[idx], pr = game.props[idx];
               return (
                 <button key={cell} id={`tile-${idx}`} className={`tile ${selected === idx && sheetOpen ? "sel" : ""} ${pr.owner >= 0 ? "owned" : ""}`}
-                  style={pr.owner >= 0 ? {
-                    background: `linear-gradient(180deg, ${game.players[pr.owner].color}40, ${game.players[pr.owner].color}1F), var(--panel2)`,
-                    borderColor: game.players[pr.owner].color,
-                    boxShadow: `inset 0 0 0 1px ${game.players[pr.owner].color}`,
-                  } : undefined}
+                  style={{
+                    ...(t.set ? {
+                      backgroundImage: pr.owner >= 0
+                        ? `linear-gradient(180deg, ${game.players[pr.owner].color}59, rgba(10,33,38,.62)), url(${flagImg(t.set)})`
+                        : `linear-gradient(180deg, rgba(10,33,38,.38), rgba(10,33,38,.66)), url(${flagImg(t.set)})`,
+                      backgroundSize: "cover", backgroundPosition: "center",
+                    } : {}),
+                    ...(pr.owner >= 0 ? {
+                      borderColor: game.players[pr.owner].color,
+                      boxShadow: `inset 0 0 0 1px ${game.players[pr.owner].color}`,
+                    } : {}),
+                  }}
                   onClick={() => { setSelected(idx); setSheetOpen(true); }}>
-                  {t.set && <span className="band" style={{ background: SETS[t.set].color }} />}
-                  {t.set
-                    ? <span className="flag" style={{ background: flagBg(t.set) }} />
-                    : <Icon kind={t.kind} />}
+                  {!t.set && <Icon kind={t.kind} />}
+                  {t.set && <span className="flagBadge" style={{ backgroundImage: `url(${flagImg(t.set)})` }} />}
                   <span className="tname">{t.name.replace("سان فرانسيسكو", "سان فران.")}</span>
                   {t.price && <span className="tprice">${t.price}</span>}
                   {pr.houses > 0 && <span className="houses">{Array.from({ length: pr.houses }, (_, k) =>
