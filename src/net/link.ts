@@ -1,8 +1,10 @@
 import { SERVER_URL } from "../config";
 import { normalizeCode, type ClientMessage, type HostMessage } from "./room";
 
-// النقل: WebSocket مباشر لسيرفرنا على Render (relay بس)، بدل WebRTC
+// النقل: WebSocket مباشر لسيرفرنا على Cloudflare (relay بس)، بدل WebRTC
 // اللي وقع على داتا الموبايل وبروكرز MQTT العامة اللي مكملتش اتصال.
+// كود الأوضة بيروح في لينك الاتصال (?room=CODE) عشان الـ Worker يودينا
+// للـ Durable Object بتاع الأوضة، وبروتوكول الرسايل نفسه متغيرش.
 // الهوست هو المرجع وبيشغّل المحرك، الضيوف يبعتوا hello/actions/ping
 // والهوست يبعت snapshot للكل. كود الأوضة هو سر الدخول.
 //
@@ -66,8 +68,8 @@ export class Presence {
   }
 }
 
-// إعادة الاتصال: تأخير بيكبر لحد سقف، عشان سيرفر بيصحى من النوم
-// (Render free) أو نت بيقطع ميفضلش يخبط بسرعة ولا يعلّق للأبد.
+// إعادة الاتصال: تأخير بيكبر لحد سقف، عشان نت بيقطع ميفضلش
+// يخبط بسرعة ولا يعلّق للأبد.
 export function reconnectDelayMs(retries: number): number {
   return Math.min(1000 + retries * 700, 5000);
 }
@@ -108,7 +110,7 @@ export class ServerLink {
     if (this.closed) return;
     let ws: WebSocket;
     try {
-      ws = new WebSocket(SERVER_URL);
+      ws = new WebSocket(`${SERVER_URL}${SERVER_URL.includes("?") ? "&" : "?"}room=${normalizeCode(this.opts.code)}`);
     } catch (err) {
       logNet("ws construct failed", String(err));
       this.scheduleRetry();

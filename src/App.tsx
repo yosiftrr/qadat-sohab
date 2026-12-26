@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { GAME_NAME, GAME_TAGLINE } from "./config";
+import { GAME_NAME, GAME_TAGLINE, SERVER_CONFIGURED, SERVER_NOT_READY_MSG } from "./config";
 import { TILES, SETS, tileRC } from "./game/board";
 import {
   type GameState, type TradeOffer, BOT_NAMES, STARTING_CASH,
@@ -347,6 +347,7 @@ export default function App() {
   useEffect(() => {
     if (autoJoined.current) return;
     autoJoined.current = true;
+    if (!SERVER_CONFIGURED) { setError(SERVER_NOT_READY_MSG); return; }
     const session = parseSession(storeGet(SESSION_KEY));
     const plan = decideRestore(session, inviteCode, name);
     if (plan.kind === "host") {
@@ -358,7 +359,7 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // السيرفر نايم وبيصحى (Render free): بعد ثواني نقول كده بدل «استنى» المبهمة
+  // الاتصال بطيء: بعد ثواني نقول كده بدل «استنى» المبهمة
   useEffect(() => {
     if (!connecting) { setConnectingSlow(false); return; }
     const t = setTimeout(() => setConnectingSlow(true), CONNECT_SLOW_MS);
@@ -997,6 +998,7 @@ export default function App() {
   }
 
   function createRoomServer(restore?: Session) {
+    if (!SERVER_CONFIGURED) { setError(SERVER_NOT_READY_MSG); return; }
     const displayName = (restore?.name ?? name).trim();
     if (!displayName) { setError("اكتب اسمك الأول"); return; }
     storeSet("qadat-name", displayName);
@@ -1015,12 +1017,12 @@ export default function App() {
     };
     hostRef.current = h;
     let openedOnce = false;
-    // السيرفر نايم/مش بيرد: مهلة واضحة وخطأ وزرار إعادة، مش تعليق للأبد
+    // السيرفر مش بيرد: مهلة واضحة وخطأ وزرار إعادة، مش تعليق للأبد
     const createDeadline = setTimeout(() => {
       if (openedOnce || hostRef.current !== h) return;
       h.link?.close(); hostRef.current = null;
       setConnecting(false); setCreateFailed(true);
-      setError("السيرفر لسه بيصحى أو النت عندك واقع، استنى ثواني وجرّب تعمل الأوضة تاني");
+      setError("معرفناش نوصل للسيرفر، اتأكد إن النت شغال عندك وجرّب تعمل الأوضة تاني");
     }, JOIN_TIMEOUT_MS);
     h.link = new ServerLink({
       role: "host", code, key: myKey, name: displayName,
@@ -1084,6 +1086,7 @@ export default function App() {
   }
 
   function joinRoomServer(codeRaw: string, nameOverride?: string, restored = false) {
+    if (!SERVER_CONFIGURED) { setError(SERVER_NOT_READY_MSG); return; }
     const displayName = (nameOverride ?? name).trim();
     const code = normalizeCode(codeRaw);
     if (!displayName) { setError("اكتب اسمك الأول"); return; }
@@ -1166,7 +1169,7 @@ export default function App() {
     setConnecting(false);
     // جلسة مستعادة علقت: امسحها عشان الريفريش الجاي ميعلّقش على نفس الشاشة
     if (ctx.restored) { storeRemove(SESSION_KEY); savedGuestRef.current = ""; }
-    setError("معرفناش ندخّلك الأوضة، يمكن السيرفر كان نايم ولسه بيصحى أو الأدمن قافل اللعبة. اتأكد إن الأدمن فاتح وجرّب تاني");
+    setError("معرفناش ندخّلك الأوضة، اتأكد إن الأدمن فاتح اللعبة والنت شغال عندك، وجرّب تاني");
     setJoinFailed({ code: ctx.code, name: ctx.name });
   }
 
@@ -1291,7 +1294,7 @@ export default function App() {
             )}
             {connecting && (<>
               <p className="note">{connectingSlow
-                ? "السيرفر كان نايم وبيصحى دلوقتي، ممكن ياخد لحد دقيقة أول مرة. استنى معانا..."
+                ? "الاتصال واخد وقت أطول من المعتاد، استنى معانا ثواني كمان..."
                 : "بنوصّلك بالأوضة، استنى ثواني..."}</p>
               <button className="ghostBtn" onClick={cancelConnecting}>إلغاء</button>
             </>)}

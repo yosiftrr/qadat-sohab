@@ -20,10 +20,11 @@
 طول ما بتلعبوا. لو قفل، اللعبة بتقف عند الكل. لو ضيف النت قطع عنده بيبان
 disconnected، ولو رجع بنفس اللينك أو الكود بيرجع مكانه لو اللعبة لسه شغالة.
 
-الأونلاين شغال بسيرفر relay خاص على Render (مجلد `server/`، خطوات النشر
-في `server/README.md`): العميل بيتصل بيه WebSocket على العنوان اللي في
-`src/config.ts`، الهوست هو المرجع وبيبعت الحالة، والضيوف يبعتوا أكشنز
-وheartbeat، والسيرفر بيمرر وبيبلغ عن الحضور والانقطاع.
+الأونلاين شغال بسيرفر relay خاص على Cloudflare Workers + Durable
+Objects (مجلد `cloudflare/`، خطوات النشر في `cloudflare/README.md`):
+العميل بيتصل بيه WebSocket على العنوان اللي في `src/config.ts`، الهوست
+هو المرجع وبيبعت الحالة، والضيوف يبعتوا أكشنز وheartbeat، والسيرفر
+بيمرر وبيبلغ عن الحضور والانقطاع.
 
 ## القواعد
 
@@ -42,7 +43,8 @@ npm install
 npm run dev
 ```
 
-وشغّل سيرفر اللعبة محليًا في ترمينال تاني (`cd server && npm install && npm start`)،
+وشغّل سيرفر اللعبة محليًا في ترمينال تاني
+(`cd cloudflare && npm install && npx wrangler dev`)،
 واللعبة من localhost هتتصل بيه لوحدها. افتح اللينك اللي هيظهر
 (عادة http://localhost:5173)، وعشان تجرب الأونلاين لوحدك افتح نفس اللينك
 في نافذتين/متصفحين: اعمل أوضة من واحدة وادخل بالكود من التانية.
@@ -52,7 +54,7 @@ npm run dev
 ```bash
 npm test        # اختبارات المحرك ومنطق الأوضة والرسائل
 npm run build   # بيلد الإنتاج في dist/
-cd server && npm test   # اختبارات سيرفر الـ relay
+cd cloudflare && npm test   # اختبارات سيرفر الـ relay
 ```
 
 ## بنية المشروع
@@ -62,6 +64,6 @@ cd server && npm test   # اختبارات سيرفر الـ relay
 - `src/game/engine.ts` — محرك القواعد الثابتة (نقي وقابل للاختبار)
 - `src/game/bots.ts` — ذكاء البوتس
 - `src/net/room.ts` — منطق الأوضة وبروتوكول الرسائل والصلاحيات
-- `src/net/link.ts` — اتصال WebSocket بسيرفر Render وإعادة الاتصال والحضور
+- `src/net/link.ts` — اتصال WebSocket بسيرفر Cloudflare وإعادة الاتصال والحضور
 - `src/App.tsx` — اللوبي والانتظار وشاشة اللعب وأنيميشن GSAP
-- `server/` — سيرفر الـ relay (Node + ws) و`render.yaml` لنشره على Render
+- `cloudflare/` — سيرفر الـ relay (Workers + Durable Objects) وخطوات نشره

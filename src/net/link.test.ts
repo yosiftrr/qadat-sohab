@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { SERVER_URL } from "../config";
+import { SERVER_CONFIGURED, SERVER_URL } from "../config";
 import {
   Presence, PRESENCE_TIMEOUT_MS, decodeGuestWire, decodeHostWire,
   encodeWire, reconnectDelayMs,
 } from "./link";
 
 describe("عنوان السيرفر", () => {
-  it("WebSocket آمن لخدمة Render الافتراضية", () => {
-    // في بيئة الاختبار مفيش localhost، فالافتراضي هو عنوان Render
-    expect(SERVER_URL).toBe("wss://qadat-sohab.onrender.com");
+  it("الافتراضي placeholder Cloudflare لحد ما يتحط العنوان النهائي", () => {
+    // في بيئة الاختبار مفيش localhost، فالافتراضي هو الـ placeholder
+    // واللعبة لازم تقول إنه لسه متظبطش بدل ما تعلّق في الاتصال.
+    // لما يتحط العنوان النهائي في config.ts حدّث الاختبار ده معاه.
+    expect(SERVER_URL).toBe("wss://qadat-sohab.YOUR-SUBDOMAIN.workers.dev");
+    expect(SERVER_CONFIGURED).toBe(false);
   });
 });
 

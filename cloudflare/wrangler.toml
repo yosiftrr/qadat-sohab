@@ -1,0 +1,16 @@
+# سيرفر قعدة صحاب على Cloudflare Workers + Durable Objects (خطة مجانية).
+# النشر من داشبورد Cloudflare بربط GitHub — الخطوات في README.md اللي جنب الملف ده.
+name = "qadat-sohab"
+main = "src/worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+# كل أوضة ليها Durable Object لوحدها بكودها (كلاس Room في src/worker.js)
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+# الخطة المجانية بتستخدم SQLite-backed Durable Objects
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]

@@ -1,0 +1,1 @@
+{"description":"سيرفر relay لعبة قعدة صحاب على Cloudflare Workers + Durable Objects — بيمرر الرسايل بين الهوست والضيوف","devDependencies":{"wrangler":"^4.0.0"},"name":"qadat-sohab-cloudflare","private":true,"scripts":{"deploy":"wrangler deploy","dev":"wrangler dev","test":"node --test src/*.test.js"},"type":"module","version":"1.0.0"}
