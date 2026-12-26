@@ -102,6 +102,7 @@ export type ClientAction =
   | { kind: "buy" }
   | { kind: "decline" }
   | { kind: "endTurn" }
+  | { kind: "payPrison" }
   | { kind: "build"; tile: number }
   | { kind: "sellHouse"; tile: number }
   | { kind: "sellProperty"; tile: number }
@@ -162,6 +163,8 @@ export function authorizeAction(
         : game.phase === "roll");
     case "endTurn":
       return game.turn === me.id && game.phase === "end";
+    case "payPrison":
+      return game.turn === me.id && game.phase === "roll" && me.prison > 0 && me.cash >= 50;
     case "build":
     case "sellHouse":
       return game.turn === me.id && (game.phase === "roll" || game.phase === "end")

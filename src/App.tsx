@@ -457,7 +457,16 @@ export default function App() {
 
   function scheduleBotRoll(h: HostCtx) {
     if (h.botTimer) clearTimeout(h.botTimer);
-    h.botTimer = setTimeout(() => { void hostRoll(h); }, 600);
+    h.botTimer = setTimeout(() => {
+      const gg = h.game; const bp = gg?.players[gg.turn];
+      if (gg && bp?.bot && bp.prison > 0 && bp.cash > 400) {
+        const g2 = clone(gg); const p2 = g2.players[bp.id];
+        p2.cash -= 50; p2.prison = 0;
+        log(g2, `${p2.name} دفع $50 وطلع من السجن`);
+        h.game = g2; broadcast();
+      }
+      void hostRoll(h);
+    }, 600);
   }
 
   function afterAction(h: HostCtx) {
@@ -650,6 +659,15 @@ export default function App() {
         return;
       }
       case "roll": void hostRoll(h); return;
+      case "payPrison": {
+        if (!h.game || !actor || actor.prison <= 0 || actor.cash < 50) return;
+        const g = clone(h.game);
+        const pl = g.players[actor.id];
+        pl.cash -= 50; pl.prison = 0;
+        log(g, `${pl.name} دفع $50 وطلع من السجن`);
+        h.game = g; broadcast();
+        return;
+      }
       case "endTurn": {
         if (h.game?.phase === "end") endTurn(h);
         return;
@@ -1079,7 +1097,16 @@ export default function App() {
                 : myTurn ? "دورك" : `دور ${current.name}`}
             </div>
             {myTurn && game.phase === "roll" && (
-              <button className="rollBtn centreBtn" onClick={() => dispatch({ kind: "roll" })}>ارمي النرد</button>
+              <div className="centreBtns">
+                <button className="rollBtn centreBtn" onClick={() => dispatch({ kind: "roll" })}>ارمي النرد</button>
+                {me.prison > 0 && me.cash >= 50 && (
+                  <button className="ghostBtn centreBtn prisonBtn" onClick={() => dispatch({ kind: "payPrison" })}>ادفع $50 واطلع من السجن</button>
+                )}
+                <button className="ghostBtn centreBtn dealCentreBtn" onClick={() => setTradeOpen(true)}>اعمل ديل</button>
+              </div>
+            )}
+            {!myTurn && game.phase !== "over" && (
+              <button className="ghostBtn centreBtn dealCentreBtn" onClick={() => setTradeOpen(true)}>اعمل ديل</button>
             )}
             {myTurn && game.phase === "buy" && (
               <div className="centreBtns">
@@ -1088,9 +1115,6 @@ export default function App() {
                 </button>
                 <button className="ghostBtn centreBtn" onClick={() => dispatch({ kind: "decline" })}>عدّي</button>
               </div>
-            )}
-            {game.phase !== "over" && (
-              <button className="ghostBtn centreBtn dealCentreBtn" onClick={() => setTradeOpen(true)}>اعمل ديل</button>
             )}
             {myTurn && game.phase === "end" && (
               <button className="rollBtn centreBtn" onClick={() => { dispatch({ kind: "endTurn" }); setSheetOpen(false); }}>انهي اللعب</button>
@@ -1178,6 +1202,9 @@ export default function App() {
         <div className="actionBar">
           {myTurn && game.phase === "roll" && <>
             <button className="rollBtn" onClick={() => dispatch({ kind: "roll" })}>ارمي النرد</button>
+            {me.prison > 0 && me.cash >= 50 && (
+              <button className="ghostBtn prisonBtn" onClick={() => dispatch({ kind: "payPrison" })}>ادفع $50 واطلع</button>
+            )}
           </>}
           {myTurn && game.phase === "buy" && <>
             <button className="rollBtn" onClick={() => { dispatch({ kind: "buy" }); setSheetOpen(false); }}>

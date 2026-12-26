@@ -309,3 +309,5 @@ button:active{transform:scale(.96)}
 }
 
 .dealCentreBtn{border-color:var(--amber);color:var(--amber);font-weight:800}
+
+.prisonBtn{border-color:var(--coral);color:#FFB3A7;font-weight:800}
