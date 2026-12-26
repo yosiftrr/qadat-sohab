@@ -383,8 +383,18 @@ export default function App() {
     }
   }, [screen]);
 
-  // الكارت يفتح على خانة الوقوف عند الكل
-  useEffect(() => { if (snap) setSelected(snap.focusTile); }, [snap?.focusTile]); // eslint-disable-line
+  // الكارت مبيفتحش ولا يتبدل لوحده أبدًا: يظهر بس لما اللاعب يدوس على بلد بإيده
+  // ويفضل على نفس البلد لحد ما يقفله أو يدوس بلد تانية.
+  // القفل بالدوس في أي حتة بره الكارت (الإكس شغال كمان).
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as HTMLElement;
+      if (!t.closest(".tileSheet")) setSheetOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [sheetOpen]);
 
   // القطعة تنساب على طول لمكانها الجديد في حركة واحدة ناعمة على مسار البورد
   const posKey = snap?.game?.players.map((p) => p.pos).join(",");
