@@ -112,6 +112,31 @@ function Icon({ kind }: { kind: string }) {
   return <svg className="tileIcon" viewBox="0 0 24 24" aria-hidden="true"><path d={paths[kind] ?? paths.corner} fill="currentColor" /></svg>;
 }
 
+// مباني بتكبر مع التطوير: بيت، عمارات، برج فندق منوّر
+function Buildings({ level }: { level: number }) {
+  const shapes = [
+    "M14 26 L22 18 L30 26 V34 H14 Z",
+    "M6 34 V20 H16 V34 Z M20 34 V14 H32 V34 Z",
+    "M2 34 V22 H11 V34 Z M14 34 V12 H25 V34 Z M28 34 V18 H38 V34 Z",
+    "M1 34 V24 H9 V34 Z M11 34 V16 H20 V34 Z M22 34 V8 H31 V34 Z M33 34 V20 H41 V34 Z",
+    "M15 34 V6 L22 2 L29 6 V34 Z M4 34 V22 H12 V34 Z M32 34 V22 H40 V34 Z",
+  ];
+  const wins: [number, number][][] = [
+    [[20, 27]], [[9, 24], [24, 19], [24, 26]],
+    [[5, 26], [18, 17], [18, 24], [32, 23]],
+    [[14, 21], [25, 14], [25, 21], [36, 25]],
+    [[20, 10], [20, 16], [20, 22], [20, 28], [7, 27], [35, 27]],
+  ];
+  return (
+    <svg className="buildings" viewBox="0 0 44 36" aria-hidden="true">
+      <path d={shapes[level - 1]} fill="rgba(6,24,28,.88)" stroke="rgba(255,255,255,.55)" strokeWidth="1" />
+      {wins[level - 1].map(([x, y], k) => (
+        <rect key={k} x={x} y={y} width="3" height="4" fill="#FFD76A" />
+      ))}
+    </svg>
+  );
+}
+
 // فلوس بتتعد طالعة/نازلة + رقم طاير وعملات عند أي تغيير
 function Cash({ value }: { value: number }) {
   const [shown, setShown] = useState(value);
@@ -1107,9 +1132,11 @@ export default function App() {
                   style={{
                     ...(t.set ? {
                       backgroundImage: pr.owner >= 0
-                        ? `linear-gradient(180deg, ${game.players[pr.owner].color}59, rgba(10,33,38,.62)), url(${flagImg(t.set)})`
+                        ? `linear-gradient(0deg, ${game.players[pr.owner].color}E6, ${game.players[pr.owner].color}73 55%, rgba(10,33,38,.45)), url(${flagImg(t.set)})`
                         : `linear-gradient(180deg, rgba(10,33,38,.38), rgba(10,33,38,.66)), url(${flagImg(t.set)})`,
                       backgroundSize: "cover", backgroundPosition: "center",
+                    } : pr.owner >= 0 ? {
+                      background: `linear-gradient(0deg, ${game.players[pr.owner].color}E6, ${game.players[pr.owner].color}73)`,
                     } : {}),
                     ...(pr.owner >= 0 ? {
                       borderColor: game.players[pr.owner].color,
@@ -1118,18 +1145,10 @@ export default function App() {
                   }}
                   onClick={() => { setSelected(idx); setSheetOpen(true); }}>
                   {!t.set && <Icon kind={t.kind} />}
-                  {t.set && <span className="flagBadge" style={{ backgroundImage: `url(${flagImg(t.set)})` }} />}
                   <span className="tname">{t.name.replace("سان فرانسيسكو", "سان فران.")}</span>
                   {t.price && <span className="tprice">${t.price}</span>}
-                  {pr.houses > 0 && <span className="houses">{Array.from({ length: pr.houses }, (_, k) =>
-                    <span key={k} className={`house ${pr.houses === 5 ? "hotel" : ""}`} />)}</span>}
-                  {pr.owner >= 0 && <>
-                    <span className={`ownerFlag ${t.set && fullSets.has(`${pr.owner}:${t.set}`) ? "big" : ""}`} style={{ background: game.players[pr.owner].color }} />
-                    <span className="ownerBar" style={{ background: game.players[pr.owner].color }}>
-                      {game.players[pr.owner].name.replace("بوت · ", "").slice(0, 1)}
-                    </span>
-                  </>}
-                </button>
+                  {pr.houses > 0 && <Buildings level={pr.houses} />}
+                                  </button>
               );
             })}
           </div>
