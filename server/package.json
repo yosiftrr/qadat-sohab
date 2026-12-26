@@ -1,0 +1,1 @@
+{"dependencies":{"ws":"^8.18.0"},"description":"سيرفر relay لعبة قعدة صحاب — بيمرر الرسايل بين الهوست والضيوف","engines":{"node":">=18"},"name":"qadat-sohab-server","private":true,"scripts":{"start":"node index.js","test":"node --test"},"type":"module","version":"1.0.0"}

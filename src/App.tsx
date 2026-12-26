@@ -15,13 +15,12 @@ import {
   connectedHumans, canStart, startSeats, backToWaiting, authorizeAction,
 } from "./net/room";
 import {
-  SESSION_KEY, HELLO_RETRY_MS, makeSession, parseSession, decideRestore,
-  reviveHostSave, joinTimedOut, type Session,
+  SESSION_KEY, HELLO_RETRY_MS, CONNECT_SLOW_MS, JOIN_TIMEOUT_MS, makeSession, parseSession,
+  decideRestore, reviveHostSave, joinTimedOut, type Session,
 } from "./net/session";
 import {
-  MqttLink, Presence, PING_MS, hostTopic, guestTopic, encodeWire,
-  decodeGuestWire, decodeHostWire, makeClientId,
-} from "./net/mqtt";
+  ServerLink, Presence, PING_MS, decodeGuestWire, decodeHostWire,
+} from "./net/link";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const reducedMotion = () =>
@@ -283,7 +282,7 @@ function TimerBar({ endsAt }: { endsAt: number }) {
 }
 
 interface HostCtx {
-  link: MqttLink | null;
+  link: ServerLink | null;
   presence: Presence;
   room: RoomState;
   game: GameState | null;
@@ -302,8 +301,8 @@ interface HostCtx {
 }
 
 interface GuestCtx {
-  link: MqttLink | null; code: string; name: string;
-  leaving: boolean; joinedOnce: boolean;
+  link: ServerLink | null; code: string; name: string;
+  leaving: boolean; joinedOnce: boolean; restored: boolean;
   startedAt: number; lastSnapAt: number;
   helloTimer: ReturnType<typeof setInterval> | null;
   pingTimer: ReturnType<typeof setInterval> | null;
@@ -334,6 +333,8 @@ export default function App() {
   const hostRef = useRef<HostCtx | null>(null);
   const guestRef = useRef<GuestCtx | null>(null);
   const [joinFailed, setJoinFailed] = useState<{ code: string; name: string } | null>(null);
+  const [createFailed, setCreateFailed] = useState(false);
+  const [connectingSlow, setConnectingSlow] = useState(false);
   const savedGuestRef = useRef("");
   const hostSaveAt = useRef(0);
   const hostSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -350,13 +351,19 @@ export default function App() {
     const plan = decideRestore(session, inviteCode, name);
     if (plan.kind === "host") {
       setName(plan.session.name);
-      createRoomMqtt(plan.session);
+      createRoomServer(plan.session);
     } else if (plan.kind === "guest") {
       setName(plan.name);
-      joinRoomMqtt(plan.code, plan.name);
+      joinRoomServer(plan.code, plan.name, plan.restored);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // السيرفر نايم وبيصحى (Render free): بعد ثواني نقول كده بدل «استنى» المبهمة
+  useEffect(() => {
+    if (!connecting) { setConnectingSlow(false); return; }
+    const t = setTimeout(() => setConnectingSlow(true), CONNECT_SLOW_MS);
+    return () => clearTimeout(t);
+  }, [connecting]);
   // احفظ حالة الهوست قبل ما الصفحة تقفل/تتخفى عشان الريفريش ميضيعش اللعبة
   useEffect(() => {
     const save = () => { if (hostRef.current) persistHost(hostRef.current, true); };
@@ -601,7 +608,7 @@ export default function App() {
     const h = hostRef.current; if (!h) return;
     const snapshot = makeSnapshot(h);
     setSnap(snapshot);
-    h.link?.publish(hostTopic(h.room.code), encodeWire({ msg: snapshot }));
+    h.link?.sendHost(snapshot);
     persistHost(h);
   }
 
@@ -957,8 +964,7 @@ export default function App() {
       const guestName = (msg.name || "").trim() || "صاحبنا";
       const res = joinRoom(h.room, { key: msg.key, name: guestName });
       if (!res.ok) {
-        h.link?.publish(hostTopic(h.room.code),
-          encodeWire({ to: msg.key, msg: { type: "reject", reason: res.reason } satisfies HostMessage }));
+        h.link?.sendHost({ type: "reject", reason: res.reason } satisfies HostMessage, msg.key);
         return;
       }
       const member = h.room.members.find((m) => m.key === msg.key)
@@ -980,7 +986,7 @@ export default function App() {
         }
       }
       // رد فوري بـ snapshot على أي hello، حتى لو العضو كان موجود
-      h.link?.publish(hostTopic(h.room.code), encodeWire({ msg: makeSnapshot(h) }));
+      h.link?.sendHost(makeSnapshot(h));
       broadcast();
       return;
     }
@@ -990,11 +996,11 @@ export default function App() {
     }
   }
 
-  function createRoomMqtt(restore?: Session) {
+  function createRoomServer(restore?: Session) {
     const displayName = (restore?.name ?? name).trim();
     if (!displayName) { setError("اكتب اسمك الأول"); return; }
     storeSet("qadat-name", displayName);
-    setError(""); setJoinFailed(null); setConnecting(true);
+    setError(""); setJoinFailed(null); setCreateFailed(false); setConnecting(true);
     const code = restore ? restore.code : makeRoomCode();
     const save = restore?.host ? reviveHostSave(restore.host, myKey) : null;
     const room = save?.room ?? createRoom(code, capacity, botsEnabled, { key: myKey, name: displayName });
@@ -1009,14 +1015,38 @@ export default function App() {
     };
     hostRef.current = h;
     let openedOnce = false;
-    h.link = new MqttLink({
-      clientId: makeClientId("host", myKey),
-      topic: guestTopic(code),
+    // السيرفر نايم/مش بيرد: مهلة واضحة وخطأ وزرار إعادة، مش تعليق للأبد
+    const createDeadline = setTimeout(() => {
+      if (openedOnce || hostRef.current !== h) return;
+      h.link?.close(); hostRef.current = null;
+      setConnecting(false); setCreateFailed(true);
+      setError("السيرفر لسه بيصحى أو النت عندك واقع، استنى ثواني وجرّب تعمل الأوضة تاني");
+    }, JOIN_TIMEOUT_MS);
+    h.link = new ServerLink({
+      role: "host", code, key: myKey, name: displayName,
       onMessage: (raw) => { if (hostRef.current === h) hostOnGuest(h, raw); },
+      onPresence: (guestKey, connected) => {
+        if (hostRef.current !== h || guestKey === myKey) return;
+        if (connected) {
+          // رجع: نفس منطق الـ ping (يرجع مكانه ويبان إنه رجع)
+          hostOnGuest(h, JSON.stringify({ from: guestKey, msg: { type: "ping", key: guestKey } }));
+        } else {
+          h.presence.forget(guestKey);
+          const member = h.room.members.find((m) => m.key === guestKey);
+          if (member?.connected) markGuestGone(h, guestKey);
+        }
+      },
+      onJoinError: (reason) => {
+        if (hostRef.current !== h || openedOnce) return;
+        clearTimeout(createDeadline);
+        h.link?.close(); hostRef.current = null;
+        setConnecting(false); setCreateFailed(true); setError(reason);
+      },
       onConnect: () => {
         if (hostRef.current !== h) return;
         if (!openedOnce) {
           openedOnce = true;
+          clearTimeout(createDeadline);
           h.tick = setInterval(() => hostTick(h), 400);
           // الحضور: اللي غاب عن الـ ping مدة حقيقية بس يبان disconnected
           h.presenceTick = setInterval(() => {
@@ -1047,13 +1077,13 @@ export default function App() {
 
   // ---------- الضيف ----------
   function guestPublish(ctx: GuestCtx, msg: ClientMessage | { type: "ping"; key: string }) {
-    ctx.link?.publish(guestTopic(ctx.code), encodeWire({ from: myKey, msg }));
+    ctx.link?.sendGuest(msg);
   }
   function guestHello(ctx: GuestCtx) {
     guestPublish(ctx, { type: "hello", key: myKey, name: ctx.name });
   }
 
-  function joinRoomMqtt(codeRaw: string, nameOverride?: string) {
+  function joinRoomServer(codeRaw: string, nameOverride?: string, restored = false) {
     const displayName = (nameOverride ?? name).trim();
     const code = normalizeCode(codeRaw);
     if (!displayName) { setError("اكتب اسمك الأول"); return; }
@@ -1064,7 +1094,7 @@ export default function App() {
     setError(""); setJoinFailed(null); setConnecting(true); setHostGone(false);
     const ctx: GuestCtx = {
       link: null, code, name: displayName, leaving: false,
-      joinedOnce: false, startedAt: Date.now(), lastSnapAt: 0,
+      joinedOnce: false, restored, startedAt: Date.now(), lastSnapAt: 0,
       helloTimer: null, pingTimer: null, tick: null,
     };
     guestRef.current = ctx;
@@ -1077,9 +1107,8 @@ export default function App() {
         guestHello(ctx);
       }
     }, 1000);
-    ctx.link = new MqttLink({
-      clientId: makeClientId("guest", myKey),
-      topic: hostTopic(code),
+    ctx.link = new ServerLink({
+      role: "guest", code, key: myKey, name: displayName,
       onMessage: (raw) => {
         if (ctx.leaving || guestRef.current !== ctx) return;
         const wire = decodeHostWire(raw);
@@ -1109,6 +1138,17 @@ export default function App() {
           () => guestPublish(ctx, { type: "ping", key: myKey }), PING_MS);
       },
       onDown: () => { if (ctx.joinedOnce && !ctx.leaving) setHostGone(true); },
+      onHostPresence: (connected) => {
+        if (ctx.leaving || guestRef.current !== ctx) return;
+        if (!connected && ctx.joinedOnce) setHostGone(true);
+        if (connected) guestHello(ctx); // الهوست رجع: اطلب الحالة على طول
+      },
+      onJoinError: (reason) => {
+        if (ctx.leaving || guestRef.current !== ctx) return;
+        teardownGuest(ctx);
+        setConnecting(false); setError(reason);
+        setJoinFailed({ code: ctx.code, name: ctx.name });
+      },
     });
   }
 
@@ -1124,8 +1164,23 @@ export default function App() {
   function failJoin(ctx: GuestCtx) {
     teardownGuest(ctx);
     setConnecting(false);
-    setError("معرفناش ندخّلك الأوضة، اتأكد إن الأدمن فاتح اللعبة والنت شغال عندك، وجرّب تاني");
+    // جلسة مستعادة علقت: امسحها عشان الريفريش الجاي ميعلّقش على نفس الشاشة
+    if (ctx.restored) { storeRemove(SESSION_KEY); savedGuestRef.current = ""; }
+    setError("معرفناش ندخّلك الأوضة، يمكن السيرفر كان نايم ولسه بيصحى أو الأدمن قافل اللعبة. اتأكد إن الأدمن فاتح وجرّب تاني");
     setJoinFailed({ code: ctx.code, name: ctx.name });
+  }
+
+  // إلغاء محاولة دخول/إنشاء معلقة والرجوع للهوم من غير ما الجلسة تسد الشاشة
+  function cancelConnecting() {
+    if (guestRef.current) teardownGuest(guestRef.current);
+    if (hostRef.current && !snap) {
+      hostRef.current.link?.close();
+      hostRef.current = null;
+    }
+    storeRemove(SESSION_KEY);
+    savedGuestRef.current = "";
+    setConnecting(false); setError(""); setJoinFailed(null); setCreateFailed(false);
+    history.replaceState(null, "", location.pathname);
   }
 
   function dispatch(action: ClientAction) {
@@ -1146,7 +1201,7 @@ export default function App() {
     // الخروج اليدوي بس هو اللي يمسح الجلسة
     storeRemove(SESSION_KEY);
     savedGuestRef.current = "";
-    setSnap(null); setMode("home"); setHostGone(false); setError(""); setJoinFailed(null);
+    setSnap(null); setMode("home"); setHostGone(false); setError(""); setJoinFailed(null); setCreateFailed(false);
     history.replaceState(null, "", location.pathname);
   }
 
@@ -1174,7 +1229,7 @@ export default function App() {
             </label>
             {inviteCode ? (
               <>
-                <button className="bigBtn" disabled={connecting} onClick={() => joinRoomMqtt(inviteCode)}>
+                <button className="bigBtn" disabled={connecting} onClick={() => joinRoomServer(inviteCode)}>
                   {connecting ? "بندخلك الأوضة..." : "ادخل الأوضة على طول"}
                 </button>
                 <p className="note">ده لينك دعوة، هتخش الأوضة على طول من غير كود.</p>
@@ -1204,7 +1259,7 @@ export default function App() {
                       onClick={() => setBotsEnabled(true)}>أيوه</button>
                   </div>
                 </div>
-                <button className="bigBtn" disabled={connecting} onClick={() => createRoomMqtt()}>
+                <button className="bigBtn" disabled={connecting} onClick={() => createRoomServer()}>
                   {connecting ? "بنعمل الأوضة..." : "اعمل الأوضة"}
                 </button>
                 <p className="note">هتاخد كود تبعته لصحابك، واللعبة مش هتبدأ غير لما تكونوا اتنين على الأقل وتدوس انت ابدأ.</p>
@@ -1216,19 +1271,30 @@ export default function App() {
                     style={{ textAlign: "center", letterSpacing: 4, fontWeight: 800 }}
                     onChange={(e) => setJoinCode(normalizeCode(e.target.value))} />
                 </label>
-                <button className="bigBtn" disabled={connecting} onClick={() => joinRoomMqtt(joinCode)}>
+                <button className="bigBtn" disabled={connecting} onClick={() => joinRoomServer(joinCode)}>
                   {connecting ? "بندخل الأوضة..." : "ادخل الأوضة"}
                 </button>
               </>
             )}
             </>)}
             {error && <p className="errorNote">{error}</p>}
-            {joinFailed && !connecting && (
-              <button className="bigBtn" onClick={() => joinRoomMqtt(joinFailed.code, joinFailed.name)}>
+            {joinFailed && !connecting && (<>
+              <button className="bigBtn" onClick={() => joinRoomServer(joinFailed.code, joinFailed.name)}>
                 جرّب تدخل تاني
               </button>
+              <button className="ghostBtn" onClick={cancelConnecting}>ابدأ من الأول</button>
+            </>)}
+            {createFailed && !connecting && (
+              <button className="bigBtn" onClick={() => createRoomServer()}>
+                جرّب تعمل الأوضة تاني
+              </button>
             )}
-            {connecting && <p className="note">بنوصّلك بالأوضة، استنى ثواني...</p>}
+            {connecting && (<>
+              <p className="note">{connectingSlow
+                ? "السيرفر كان نايم وبيصحى دلوقتي، ممكن ياخد لحد دقيقة أول مرة. استنى معانا..."
+                : "بنوصّلك بالأوضة، استنى ثواني..."}</p>
+              <button className="ghostBtn" onClick={cancelConnecting}>إلغاء</button>
+            </>)}
           </section>
         </main>
       </div>

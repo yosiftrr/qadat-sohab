@@ -1,0 +1,16 @@
+# Blueprint نشر سيرفر قعدة صحاب على Render بضغطة واحدة.
+# في Render: New -> Blueprint -> اختار الريبو ده -> Apply.
+# لو اسم الخدمة qadat-sohab مشغول، Render هيقترح اسم تاني أو غيّره هنا،
+# وساعتها عنوان العميل في src/config.ts (SERVER_URL) يتظبط على الاسم الجديد.
+services:
+  - type: web
+    name: qadat-sohab
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "20"

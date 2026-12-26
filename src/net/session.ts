@@ -97,7 +97,10 @@ export function reviveHostSave(save: HostSave, adminKey: string, now = Date.now(
 
 // --- إعادة محاولة الدخول ---
 export const HELLO_RETRY_MS = 1500; // إعادة إرسال hello لحد ما يوصل snapshot
-export const JOIN_TIMEOUT_MS = 25000; // بعد كده نعرض خطأ وزرار إعادة محاولة
+// Render free بينام بعد خمول وبيصحى في حوالي دقيقة، فمهلة الدخول سخية
+// وبعدها نعرض خطأ واضح وزرار إعادة محاولة بدل التعليق للأبد.
+export const JOIN_TIMEOUT_MS = 70000;
+export const CONNECT_SLOW_MS = 6000; // بعد كده نقول «السيرفر بيصحى»
 
 export function joinTimedOut(startedAt: number, now: number): boolean {
   return now - startedAt >= JOIN_TIMEOUT_MS;
