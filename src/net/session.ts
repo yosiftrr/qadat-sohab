@@ -1,5 +1,5 @@
 import type { GameState, TradeOffer } from "../game/engine";
-import { normalizeCode, type RoomState, type Snapshot } from "./room";
+import { normalizeCode, reviveChat, type ChatMessage, type RoomState, type Snapshot } from "./room";
 
 // حفظ الجلسة في localStorage عشان الريفريش يرجّعك لنفس الأوضة ومكانك.
 // الضيف: الكود والاسم والمفتاح. الهوست: نفس الكود + حالة اللعبة كاملة.
@@ -12,7 +12,7 @@ export interface HostSave {
   game: GameState | null;
   timer: Snapshot["timer"];
   offer: TradeOffer | null;
-  chat: string[];
+  chat: ChatMessage[];
   diceSeq: number;
   focusTile: number;
   pendingDouble: boolean;
@@ -96,6 +96,7 @@ export function reviveHostSave(save: HostSave, adminKey: string, now = Date.now(
   const playing = room.phase === "playing" && game && game.phase !== "over";
   return {
     ...structuredClone(save),
+    chat: reviveChat(save.chat),
     room,
     game,
     timer: playing

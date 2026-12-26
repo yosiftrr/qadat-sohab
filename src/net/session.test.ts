@@ -20,7 +20,7 @@ function hostSave(): HostSave {
   return {
     room, game,
     timer: { endsAt: now - 5000, grant: "time", grantEndsAt: now - 1000 },
-    offer: null, chat: ["يلا بينا"], diceSeq: 4, focusTile: 9,
+    offer: null, chat: [{ id: 1, key: "g1", name: "عمر", color: "#FFB52E", text: "يلا بينا", at: now }], diceSeq: 4, focusTile: 9,
     pendingDouble: false, grantUsed: true,
   };
 }
@@ -86,5 +86,20 @@ describe("join retry timing", () => {
   it("times out only after the join deadline", () => {
     expect(joinTimedOut(now, now + JOIN_TIMEOUT_MS - 1)).toBe(false);
     expect(joinTimedOut(now, now + JOIN_TIMEOUT_MS)).toBe(true);
+  });
+});
+
+describe("chat survives refresh", () => {
+  it("host save keeps chat messages after revive", () => {
+    const revived = reviveHostSave(hostSave(), "admin-key", now);
+    expect(revived.chat).toHaveLength(1);
+    expect(revived.chat[0]).toMatchObject({ name: "عمر", text: "يلا بينا" });
+  });
+  it("old canned-phrase chat strings are converted, not lost", () => {
+    const save = hostSave();
+    (save as { chat: unknown }).chat = ["عمر: هفلّسك", "يوسف: استنى عليا"];
+    const revived = reviveHostSave(save, "admin-key", now);
+    expect(revived.chat.map((m) => [m.name, m.text]))
+      .toEqual([["عمر", "هفلّسك"], ["يوسف", "استنى عليا"]]);
   });
 });

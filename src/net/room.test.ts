@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   makeRoomCode, normalizeCode, createRoom, joinRoom, setConnected,
   canStart, startSeats, backToWaiting, authorizeAction, setBotCount, maxBots, MAX_PLAYERS,
+  cleanChatText, appendChatMessage, reviveChat, CHAT_MAX_LEN, CHAT_KEEP, type ChatMessage,
 } from "./room";
 import { createGame } from "../game/engine";
 
@@ -185,5 +186,44 @@ describe("action authorization (host validates guests)", () => {
     expect(authorizeAction(room, game, admin.key, { kind: "sellProperty", tile: 27 })).toBe(true);
     game.players[0].cash = 100;
     expect(authorizeAction(room, game, admin.key, { kind: "sellProperty", tile: 27 })).toBe(false);
+  });
+});
+
+describe("free-text chat", () => {
+  it("any room member can write anything, in waiting and in game", () => {
+    const room = createRoom("ABC123", admin);
+    joinRoom(room, { key: "g1", name: "عمر" });
+    expect(authorizeAction(room, null, "g1", { kind: "chat", text: "ازيك يا صاحبي" })).toBe(true);
+    expect(authorizeAction(room, null, admin.key, { kind: "chat", text: "تمام" })).toBe(true);
+  });
+  it("bots and strangers cannot chat, empty text is rejected", () => {
+    const room = createRoom("ABC123", admin);
+    expect(authorizeAction(room, null, "bot-0", { kind: "chat", text: "هاي" })).toBe(false);
+    expect(authorizeAction(room, null, "stranger", { kind: "chat", text: "هاي" })).toBe(false);
+    expect(authorizeAction(room, null, admin.key, { kind: "chat", text: "   " })).toBe(false);
+    setConnected(room, admin.key, false);
+    expect(authorizeAction(room, null, admin.key, { kind: "chat", text: "هاي" })).toBe(false);
+  });
+  it("text is cleaned: no HTML, no control chars, capped length", () => {
+    expect(cleanChatText("  <b>سلام</b>\n<script>x</script>  ")).toBe("سلام x");
+    expect(cleanChatText("أ".repeat(500))).toHaveLength(CHAT_MAX_LEN);
+    expect(cleanChatText(42)).toBe("");
+    expect(cleanChatText("<img src=x onerror=alert(1)>")).toBe("");
+  });
+  it("messages carry sender name/color/time and history is capped", () => {
+    let chat: ChatMessage[] = [];
+    for (let i = 0; i < CHAT_KEEP + 5; i++) {
+      chat = appendChatMessage(chat,
+        { key: "g1", name: "عمر", color: "#FFB52E" }, `رسالة ${i}`, 1000 + i)!;
+    }
+    expect(chat).toHaveLength(CHAT_KEEP);
+    expect(chat[chat.length - 1]).toMatchObject(
+      { key: "g1", name: "عمر", color: "#FFB52E", text: `رسالة ${CHAT_KEEP + 4}` });
+    expect(appendChatMessage(chat, { key: "g1", name: "عمر", color: "#fff" }, "  ")).toBeNull();
+  });
+  it("reviveChat converts legacy strings and drops garbage", () => {
+    expect(reviveChat(["عمر: يلا بينا", 7, null, { text: "تمام", name: "يوسف" }])
+      .map((m) => [m.name, m.text])).toEqual([["عمر", "يلا بينا"], ["يوسف", "تمام"]]);
+    expect(reviveChat("nope")).toEqual([]);
   });
 });

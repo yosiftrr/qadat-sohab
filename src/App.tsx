@@ -11,9 +11,9 @@ import { playSound, setSoundOn, soundOn } from "./game/sound";
 import { botWantsBuy, botDevelop, botSellAssets, botAcceptsTrade } from "./game/bots";
 import {
   type RoomState, type Snapshot, type ClientAction, type ClientMessage, type HostMessage,
-  makeRoomCode, normalizeCode, createRoom, joinRoom, setConnected,
+  type ChatMessage, makeRoomCode, normalizeCode, createRoom, joinRoom, setConnected,
   connectedHumans, canStart, startSeats, backToWaiting, authorizeAction,
-  setBotCount, maxBots, MAX_PLAYERS,
+  setBotCount, maxBots, MAX_PLAYERS, appendChatMessage, CHAT_MAX_LEN,
 } from "./net/room";
 import {
   SESSION_KEY, HELLO_RETRY_MS, CONNECT_SLOW_MS, JOIN_TIMEOUT_MS, makeSession, parseSession,
@@ -36,7 +36,6 @@ const flagBg = (set: keyof typeof SETS) => {
   return `linear-gradient(${s.vertical ? "90deg" : "180deg"},${stops})`;
 };
 const PIPS: Record<number, number[]> = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
-const CHAT_PHRASES = ["يلا بينا", "حظك حلو", "هفلّسك", "استنى عليا", "لعبة حلوة"];
 // خريطة خلايا البورد محسوبة مرة واحدة (مش كل رندر)
 const CELL_TILE: number[] = Array.from({ length: 121 }, (_, cell) => {
   const r = Math.floor(cell / 11), c = cell % 11;
@@ -289,7 +288,7 @@ interface HostCtx {
   game: GameState | null;
   timer: Snapshot["timer"];
   offer: TradeOffer | null;
-  chat: string[];
+  chat: ChatMessage[];
   diceSeq: number;
   focusTile: number;
   busy: boolean;
@@ -329,6 +328,8 @@ export default function App() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [banner, setBanner] = useState<{ text: string; color: string; key: number; big?: boolean; flagSet?: keyof typeof SETS } | null>(null);
   const [tradeOpen, setTradeOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatSeenId, setChatSeenId] = useState<number | null>(null);
   const hostRef = useRef<HostCtx | null>(null);
   const guestRef = useRef<GuestCtx | null>(null);
   const [joinFailed, setJoinFailed] = useState<{ code: string; name: string } | null>(null);
@@ -395,6 +396,17 @@ export default function App() {
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
   }, [sheetOpen]);
+
+  // عدّاد رسايل الشات الجديدة وانت قافله؛ أول مرة منعدّش القديم
+  const chatMsgs = snap?.chat ?? [];
+  const lastChatId = chatMsgs[chatMsgs.length - 1]?.id ?? 0;
+  useEffect(() => {
+    if (chatSeenId === null && snap) setChatSeenId(lastChatId);
+    else if (chatOpen && chatSeenId !== lastChatId) setChatSeenId(lastChatId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snap, chatOpen, lastChatId]);
+  const chatUnread = chatOpen || chatSeenId === null ? 0
+    : chatMsgs.filter((m) => m.id > chatSeenId && m.key !== myKey).length;
 
   // القطعة تنساب على طول لمكانها الجديد في حركة واحدة ناعمة على مسار البورد
   const posKey = snap?.game?.players.map((p) => p.pos).join(",");
@@ -843,20 +855,28 @@ export default function App() {
         setBotCount(h.room, action.botCount);
         h.room.phase = "playing";
         h.game = createGame(startSeats(h.room, BOT_NAMES));
-        h.offer = null; h.chat = []; h.diceSeq = 0; h.focusTile = 9; h.pendingDouble = false;
+        h.offer = null; h.diceSeq = 0; h.focusTile = 9; h.pendingDouble = false;
         beginTurn(h);
         return;
       }
       case "playAgain": {
         backToWaiting(h.room);
-        h.game = null; h.offer = null; h.chat = []; h.pendingDouble = false;
+        h.game = null; h.offer = null; h.pendingDouble = false;
         broadcast();
         return;
       }
       case "chat": {
-        if (!CHAT_PHRASES.includes(action.phrase)) return;
+        // كتابة حرة: الهوست بيتحقق إن الباعث عضو في الأوضة (authorizeAction)
+        // وبينضّف النص ويحط الاسم واللون من عنده، مش من كلام الباعث
         const member = h.room.members.find((m) => m.key === actorKey);
-        h.chat = [...h.chat, `${member?.name ?? ""}: ${action.phrase}`].slice(-12);
+        if (!member) return;
+        const player = h.game?.players.find((pl) => pl.key === actorKey && !pl.bot);
+        const color = player?.color
+          ?? PLAYER_COLORS[h.room.members.indexOf(member) % PLAYER_COLORS.length];
+        const next = appendChatMessage(h.chat,
+          { key: actorKey, name: member.name, color }, action.text);
+        if (!next) return;
+        h.chat = next;
         broadcast();
         return;
       }
@@ -1318,7 +1338,7 @@ export default function App() {
     );
   }
 
-  const { room, timer, offer, chat } = snap;
+  const { room, timer, offer } = snap;
   const isAdmin = room.members.find((m) => m.key === myKey)?.admin ?? false;
 
   if (room.phase === "waiting") {
@@ -1391,6 +1411,9 @@ export default function App() {
             )}
           </section>
         </main>
+        <ChatDock chat={chatMsgs} myKey={myKey} open={chatOpen} unread={chatUnread}
+          onToggle={() => setChatOpen((o) => !o)}
+          onSend={(text) => dispatch({ kind: "chat", text })} />
       </div>
     );
   }
@@ -1536,15 +1559,6 @@ export default function App() {
                 </div>}
             <p className="note">دوس على أي بلد عشان تطوّرها أو تبيعها للبنك بنص سعرها في دورك.</p>
           </div>
-          <div className="panel chat">
-            <div className="chatLog">{chat.slice(-4).map((c, i) => <div key={i}>{c}</div>)}</div>
-            <div className="chips">
-              {CHAT_PHRASES.map((phrase) => (
-                <button key={phrase} className="chip btn"
-                  onClick={() => dispatch({ kind: "chat", phrase })}>{phrase}</button>
-              ))}
-            </div>
-          </div>
           <p className="note">دوس على أي بلد هيطلعلك كارتها الصغير تحت: سعرها وإيجارها وتكلفة تطويرها والإيجار بعد التطوير.</p>
         </aside>
       </main>
@@ -1636,6 +1650,10 @@ export default function App() {
         <div className="toast">بعت عرض الديل، مستنيين {game.players[offer.to].name} يرد...</div>
       )}
 
+      <ChatDock chat={chatMsgs} myKey={myKey} open={chatOpen} unread={chatUnread} inGame
+        onToggle={() => setChatOpen((o) => !o)}
+        onSend={(text) => dispatch({ kind: "chat", text })} />
+
       {game.phase === "over" && (
         <Modal winner>
           <div className="sub">{GAME_NAME}</div>
@@ -1645,6 +1663,66 @@ export default function App() {
           <p className="note">هنرجع كلنا لشاشة انتظار نفس الأوضة بنفس الكود.</p>
         </Modal>
       )}
+    </div>
+  );
+}
+
+
+// شات كتابة حرة بين الصحاب: زرار ثابت بيفتح ويقفل، وعدّاد للرسايل
+// الجديدة وانت قافله. مكانه ركن تحت، فوق شريط الأكشن في اللعبة،
+// فمبيزحمش البورد ولا أزرار اللعب، والكيبورد على الموبايل بيحرّكه لفوق.
+function ChatDock(props: {
+  chat: ChatMessage[]; myKey: string; open: boolean; unread: number;
+  inGame?: boolean; onToggle: () => void; onSend: (text: string) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const logRef = useRef<HTMLDivElement>(null);
+  const { chat, open } = props;
+  useEffect(() => {
+    const el = logRef.current;
+    if (open && el) el.scrollTop = el.scrollHeight;
+  }, [open, chat.length]);
+  const send = () => {
+    const text = draft.trim();
+    if (!text) return;
+    props.onSend(text);
+    setDraft("");
+  };
+  return (
+    <div className={`chatDock ${props.inGame ? "inGame" : ""}`}>
+      {open && (
+        <section className="chatPanel" aria-label="شات الصحاب">
+          <header className="chatHead">
+            <b>شات الصحاب</b>
+            <button className="sheetClose chatClose" onClick={props.onToggle} aria-label="اقفل الشات">×</button>
+          </header>
+          <div className="chatLog" ref={logRef}>
+            {chat.length === 0
+              ? <p className="note">لسه مفيش كلام، اكتب أول رسالة لصحابك.</p>
+              : chat.map((m) => (
+                <div key={m.id} className={`chatMsg ${m.key === props.myKey ? "mine" : ""}`}
+                  style={{ borderColor: m.color }}>
+                  <span className="chatWho" style={{ color: m.color }}>
+                    {m.key === props.myKey ? "انت" : m.name}
+                    {m.at > 0 && <time>{new Date(m.at).toLocaleTimeString("ar-EG",
+                      { hour: "numeric", minute: "2-digit" })}</time>}
+                  </span>
+                  <span className="chatText">{m.text}</span>
+                </div>
+              ))}
+          </div>
+          <form className="chatForm" onSubmit={(e) => { e.preventDefault(); send(); }}>
+            <input value={draft} maxLength={CHAT_MAX_LEN} placeholder="اكتب لصحابك..."
+              aria-label="رسالتك" enterKeyHint="send" autoComplete="off"
+              onChange={(e) => setDraft(e.target.value)} />
+            <button type="submit" className="chatSend" disabled={!draft.trim()}>ابعت</button>
+          </form>
+        </section>
+      )}
+      <button className="chatBtn" onClick={props.onToggle} aria-expanded={open}>
+        الشات
+        {props.unread > 0 && <span className="chatBadge">{props.unread}</span>}
+      </button>
     </div>
   );
 }
