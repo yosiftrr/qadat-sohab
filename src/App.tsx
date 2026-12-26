@@ -8,6 +8,7 @@ import {
   createGame, clone, cur, ownedBy, rentOf, buildCost, canBuild, build, sellHouse,
   buy, resolveLanding, declineBuy, executeTrade, bailOut, declareBankrupt, nextTurn, log, nextRentOf, sellProperty, sellValue, PLAYER_COLORS,
 } from "./game/engine";
+import { playSound, setSoundOn, soundOn } from "./game/sound";
 import { botWantsBuy, botDevelop, botSellAssets, botAcceptsTrade, botBailout } from "./game/bots";
 import {
   type RoomState, type Snapshot, type ClientAction, type ClientMessage, type HostMessage,
@@ -307,6 +308,7 @@ export default function App() {
   const [connecting, setConnecting] = useState(false);
   const [hostGone, setHostGone] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [muted, setMuted] = useState(!soundOn);
   const [selected, setSelected] = useState(9);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [banner, setBanner] = useState<{ text: string; color: string; key: number; big?: boolean; flagSet?: keyof typeof SETS } | null>(null);
@@ -378,6 +380,19 @@ export default function App() {
     prevPos.current = players.map((p) => p.pos);
   }, [posKey]); // eslint-disable-line
 
+  const prevDiceSeq = useRef(0);
+  useEffect(() => {
+    const seq = snap?.diceSeq ?? 0;
+    if (seq > 0 && seq !== prevDiceSeq.current) playSound("dice");
+    prevDiceSeq.current = seq;
+  }, [snap?.diceSeq]);
+  const prevPhase = useRef<string>("");
+  useEffect(() => {
+    const ph = snap?.game?.phase ?? "";
+    if (ph === "over" && prevPhase.current !== "over") playSound("win");
+    prevPhase.current = ph;
+  }, [snap?.game?.phase]);
+
   // إظهار الشراء والتطوير ونقل الملكية عند الكل: بانر + نبضة خانة + عملات طايرة
   const prevProps = useRef<{ owner: number; houses: number }[] | null>(null);
   useEffect(() => {
@@ -393,6 +408,7 @@ export default function App() {
       if (afterOwner < 0 || !idxs.every((i) => g.props[i].owner === afterOwner)) continue;
       if (idxs.every((i) => prev[i].owner === afterOwner)) continue;
       const owner = g.players[afterOwner];
+      playSound("set");
       setBanner({ text: `${owner.name} أكمل مجموعة ${SETS[setId].label} كلها`, color: owner.color, key: Date.now(), big: true, flagSet: setId });
       if (!reducedMotion()) {
         idxs.forEach((i, k) => {
@@ -428,6 +444,7 @@ export default function App() {
       if (before.owner === after.owner && before.houses === after.houses) continue;
       if (before.owner >= 0 && after.owner === -1) {
         const seller = g.players[before.owner];
+        playSound("sell");
         setBanner({ text: `${seller.name} باع ${TILES[i].name} للبنك`, color: seller.color, key: Date.now() });
         break;
       }
@@ -442,6 +459,7 @@ export default function App() {
         : developed
           ? `${owner.name} طوّر ${TILES[i].name}${after.houses === 5 ? " وبقى فندق" : ""}`
           : `${TILES[i].name} بقت بتاعة ${owner.name}`;
+      playSound(bought ? "buy" : developed ? (after.houses === 5 ? "hotel" : "develop") : "buy");
       setBanner({ text, color: owner.color, key: Date.now() });
       if (!reducedMotion()) {
         const tileEl = document.getElementById(`tile-${i}`);
@@ -1051,6 +1069,7 @@ export default function App() {
       <div className="page" ref={screenRef}>
         <header className="top">
           <div><h1>{GAME_NAME}</h1><div className="sub">أوضة {room.capacity} لاعبين{room.botsEnabled ? " · البوتس هتكمل الكراسي" : ""}</div></div>
+          <button className="pill ghost" onClick={() => { const on = muted; setSoundOn(on); setMuted(!on); if (on) playSound("turn"); }}>{muted ? "الصوت مقفول" : "الصوت شغال"}</button>
           <button className="pill ghost" onClick={leaveRoom}>اخرج</button>
         </header>
         <main className="lobby">
