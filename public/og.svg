@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="#0B1F22"/><stop offset="1" stop-color="#132F35"/></linearGradient></defs>
+<rect width="1200" height="630" fill="url(#g)"/>
+<circle cx="180" cy="120" r="260" fill="#2EE6A8" opacity="0.10"/>
+<circle cx="1060" cy="520" r="300" fill="#FFB52E" opacity="0.09"/>
+<g transform="rotate(-12 215 300)"><rect x="120" y="205" width="190" height="190" rx="38" fill="#2EE6A8"/>
+<circle cx="164" cy="249" r="16" fill="#0B1F22"/><circle cx="266" cy="249" r="16" fill="#0B1F22"/>
+<circle cx="215" cy="300" r="16" fill="#0B1F22"/><circle cx="164" cy="351" r="16" fill="#0B1F22"/>
+<circle cx="266" cy="351" r="16" fill="#0B1F22"/></g>
+<g transform="rotate(14 390 420)"><rect x="310" y="340" width="160" height="160" rx="32" fill="#FFB52E"/>
+<circle cx="347" cy="377" r="14" fill="#0B1F22"/><circle cx="390" cy="420" r="14" fill="#0B1F22"/>
+<circle cx="433" cy="463" r="14" fill="#0B1F22"/></g>
+<text x="1130" y="300" text-anchor="end" font-family="sans-serif" font-weight="900" font-size="118" fill="#EAF6F2">قعدة صحاب</text>
+<text x="1130" y="395" text-anchor="end" font-family="sans-serif" font-weight="700" font-size="40" fill="#FFC94B">اشتري مدن، ازرع علمك، وفلّس صحابك واحد واحد</text>
+<text x="1130" y="465" text-anchor="end" font-family="sans-serif" font-size="34" fill="#A8C8C2">لعبة بلدان أونلاين بالعامية المصرية</text>
+<g><rect x="0" y="604" width="150" height="26" fill="#009739"/><rect x="150" y="604" width="150" height="26" fill="#CE1126"/>
+<rect x="300" y="604" width="150" height="26" fill="#009246"/><rect x="450" y="604" width="150" height="26" fill="#DD0000"/>
+<rect x="600" y="604" width="150" height="26" fill="#DE2910"/><rect x="750" y="604" width="150" height="26" fill="#0055A4"/>
+<rect x="900" y="604" width="150" height="26" fill="#012169"/><rect x="1050" y="604" width="150" height="26" fill="#B22234"/></g>
+</svg>
