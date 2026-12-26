@@ -15,6 +15,10 @@ import {
   makeRoomCode, peerIdForCode, normalizeCode, createRoom, joinRoom, setConnected,
   connectedHumans, canStart, startSeats, backToWaiting, authorizeAction,
 } from "./net/room";
+import {
+  SESSION_KEY, ICE_SERVERS, HELLO_RETRY_MS, makeSession, parseSession, decideRestore,
+  reviveHostSave, joinTimedOut, connStuck, reconnectDelayMs, type Session,
+} from "./net/session";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const reducedMotion = () =>
@@ -38,6 +42,8 @@ const CELL_TILE: number[] = Array.from({ length: 121 }, (_, cell) => {
 
 function storeGet(k: string) { try { return localStorage.getItem(k) ?? ""; } catch { return ""; } }
 function storeSet(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
+function storeRemove(k: string) { try { localStorage.removeItem(k); } catch { /* ignore */ } }
+const PEER_OPTS = { config: { iceServers: ICE_SERVERS } };
 function myClientKey() {
   let k = storeGet("qadat-key");
   if (!k) { k = Math.random().toString(36).slice(2, 12); storeSet("qadat-key", k); }
@@ -292,6 +298,15 @@ interface HostCtx {
   tick: ReturnType<typeof setInterval> | null;
 }
 
+interface GuestCtx {
+  peer: Peer; conn: DataConnection | null; code: string; name: string;
+  leaving: boolean; retries: number; joinedOnce: boolean;
+  startedAt: number; connStartedAt: number; connOpenedAt: number | null;
+  helloTimer: ReturnType<typeof setInterval> | null;
+  tick: ReturnType<typeof setInterval> | null;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
+}
+
 export default function App() {
   const myKey = useRef(myClientKey()).current;
   const [name, setName] = useState(storeGet("qadat-name") || "");
@@ -314,17 +329,41 @@ export default function App() {
   const [banner, setBanner] = useState<{ text: string; color: string; key: number; big?: boolean; flagSet?: keyof typeof SETS } | null>(null);
   const [tradeOpen, setTradeOpen] = useState(false);
   const hostRef = useRef<HostCtx | null>(null);
-  const guestRef = useRef<{ peer: Peer; conn: DataConnection | null; code: string; leaving: boolean; retries: number } | null>(null);
+  const guestRef = useRef<GuestCtx | null>(null);
+  const [joinFailed, setJoinFailed] = useState<{ code: string; name: string } | null>(null);
+  const savedGuestRef = useRef("");
+  const hostSaveAt = useRef(0);
+  const hostSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const screenRef = useRef<HTMLDivElement>(null);
 
   const screen = !snap ? "home" : snap.room.phase === "waiting" ? "waiting" : "game";
-  // لينك الدعوة: يدخل الأوضة على طول من غير ما يكتب الكود
+  // أول ما الصفحة تفتح: لو في جلسة محفوظة (ريفريش) ارجع لنفس الأوضة ومكانك،
+  // ولو ده لينك دعوة لأوضة تانية ادخلها على طول من غير ما تكتب الكود.
   const autoJoined = useRef(false);
   useEffect(() => {
-    if (inviteCode && name.trim() && !autoJoined.current) {
-      autoJoined.current = true;
-      joinRoomPeer(inviteCode);
+    if (autoJoined.current) return;
+    autoJoined.current = true;
+    const session = parseSession(storeGet(SESSION_KEY));
+    const plan = decideRestore(session, inviteCode, name);
+    if (plan.kind === "host") {
+      setName(plan.session.name);
+      createRoomPeer(0, plan.session);
+    } else if (plan.kind === "guest") {
+      setName(plan.name);
+      joinRoomPeer(plan.code, plan.name);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // احفظ حالة الهوست قبل ما الصفحة تقفل/تتخفى عشان الريفريش ميضيعش اللعبة
+  useEffect(() => {
+    const save = () => { if (hostRef.current) persistHost(hostRef.current, true); };
+    const onVis = () => { if (document.visibilityState === "hidden") save(); };
+    window.addEventListener("beforeunload", save);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("beforeunload", save);
+      document.removeEventListener("visibilitychange", onVis);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // انتقال ناعم بين الشاشات
@@ -514,16 +553,53 @@ export default function App() {
     }
   }, [myTurn, game?.phase]);
 
+  // ---------- حفظ الجلسة (ريفريش يرجّعك مكانك) ----------
+  function persistHost(h: HostCtx, force = false) {
+    const write = () => {
+      hostSaveAt.current = Date.now();
+      const admin = h.room.members.find((m) => m.admin);
+      storeSet(SESSION_KEY, JSON.stringify(makeSession(
+        "host", h.room.code, admin?.name ?? name.trim(), myKey,
+        {
+          room: structuredClone(h.room), game: h.game ? clone(h.game) : null,
+          timer: { ...h.timer }, offer: h.offer ? { ...h.offer } : null,
+          chat: [...h.chat], diceSeq: h.diceSeq, focusTile: h.focusTile,
+          pendingDouble: h.pendingDouble, grantUsed: h.grantUsed,
+        },
+      )));
+    };
+    if (force || Date.now() - hostSaveAt.current >= 400) { write(); return; }
+    if (!hostSaveTimer.current) {
+      hostSaveTimer.current = setTimeout(() => {
+        hostSaveTimer.current = null;
+        if (hostRef.current) persistHost(hostRef.current, true);
+      }, 450);
+    }
+  }
+  function persistGuest(code: string, guestName: string) {
+    const sig = `${code}:${guestName}`;
+    if (savedGuestRef.current === sig) return;
+    savedGuestRef.current = sig;
+    storeSet(SESSION_KEY, JSON.stringify(makeSession("guest", code, guestName, myKey)));
+  }
+  function putRoomInUrl(code: string) {
+    history.replaceState(null, "", `${location.pathname}?room=${code}`);
+  }
+
   // ---------- الهوست ----------
-  function broadcast() {
-    const h = hostRef.current; if (!h) return;
-    const snapshot: Snapshot = {
+  function makeSnapshot(h: HostCtx): Snapshot {
+    return {
       type: "snapshot", room: structuredClone(h.room), game: h.game ? clone(h.game) : null,
       timer: { ...h.timer }, offer: h.offer ? { ...h.offer } : null,
       chat: [...h.chat], diceSeq: h.diceSeq, focusTile: h.focusTile,
     };
+  }
+  function broadcast() {
+    const h = hostRef.current; if (!h) return;
+    const snapshot = makeSnapshot(h);
     setSnap(snapshot);
     h.conns.forEach((conn) => { if (conn.open) conn.send(snapshot); });
+    persistHost(h);
   }
 
   function resetTimer(h: HostCtx) {
@@ -832,26 +908,43 @@ export default function App() {
     }
   }
 
-  function createRoomPeer(attempt = 0) {
-    const displayName = name.trim();
+  function createRoomPeer(attempt = 0, restore?: Session) {
+    const displayName = (restore?.name ?? name).trim();
     if (!displayName) { setError("اكتب اسمك الأول"); return; }
     storeSet("qadat-name", displayName);
-    setError(""); setConnecting(true);
-    const code = makeRoomCode();
-    const peer = new Peer(peerIdForCode(code));
+    setError(""); setJoinFailed(null); setConnecting(true);
+    const code = restore ? restore.code : makeRoomCode();
+    const peer = new Peer(peerIdForCode(code), PEER_OPTS);
     peer.on("open", () => {
-      const room = createRoom(code, capacity, botsEnabled, { key: myKey, name: displayName });
+      const save = restore?.host ? reviveHostSave(restore.host, myKey) : null;
+      const room = save?.room ?? createRoom(code, capacity, botsEnabled, { key: myKey, name: displayName });
       const h: HostCtx = {
-        peer, conns: new Map(), room, game: null,
-        timer: { endsAt: 0, grant: null, grantEndsAt: 0 },
-        offer: null, chat: [], diceSeq: 0, focusTile: 9,
-        busy: false, grantUsed: false, pendingDouble: false, debtSeq: 0,
+        peer, conns: new Map(), room, game: save?.game ?? null,
+        timer: save?.timer ?? { endsAt: 0, grant: null, grantEndsAt: 0 },
+        offer: save?.offer ?? null, chat: save?.chat ?? [],
+        diceSeq: save?.diceSeq ?? 0, focusTile: save?.focusTile ?? 9,
+        busy: false, grantUsed: save?.grantUsed ?? false,
+        pendingDouble: save?.pendingDouble ?? false, debtSeq: 0,
         botTimer: null, tick: null,
       };
       hostRef.current = h;
       h.tick = setInterval(() => hostTick(h), 400);
-      setMode("host"); setConnecting(false);
+      setMode("host"); setConnecting(false); setHostGone(false);
+      putRoomInUrl(code);
+      persistHost(h, true);
       broadcast();
+      // كمّل اللعبة من مكان ما وقفت بعد الريفريش
+      if (h.game && h.room.phase === "playing" && h.game.phase !== "over") {
+        if (h.game.phase === "debt") scheduleDebt(h);
+        else if (cur(h.game).skip > 0) beginTurn(h);
+        else if (cur(h.game).bot && h.game.phase === "roll") scheduleBotRoll(h);
+        else if (cur(h.game).bot && h.game.phase === "end") {
+          const turnId = h.game.turn;
+          setTimeout(() => {
+            if (h.game && h.game.phase === "end" && h.game.turn === turnId) endTurn(h);
+          }, 800);
+        }
+      }
     });
     peer.on("connection", (conn) => {
       let guestKey = "";
@@ -859,26 +952,39 @@ export default function App() {
         const h = hostRef.current; if (!h) return;
         const msg = raw as ClientMessage;
         if (msg.type === "hello") {
-          const res = joinRoom(h.room, { key: msg.key, name: msg.name.trim() || "صاحبنا" });
+          const guestName = msg.name.trim() || "صاحبنا";
+          const res = joinRoom(h.room, { key: msg.key, name: guestName });
           if (!res.ok) {
-            conn.send({ type: "reject", reason: res.reason } satisfies HostMessage);
-            setTimeout(() => conn.close(), 300);
+            const reject = { type: "reject", reason: res.reason } satisfies HostMessage;
+            if (conn.open) conn.send(reject);
+            else conn.once("open", () => conn.send(reject));
+            setTimeout(() => conn.close(), 400);
             return;
           }
-          guestKey = h.room.members.find((m) => m.key === msg.key)?.key
-            ?? h.room.members.find((m) => m.name === (msg.name.trim() || "صاحبنا") && m.connected)?.key
-            ?? msg.key;
+          const member = h.room.members.find((m) => m.key === msg.key)
+            ?? h.room.members.find((m) => m.name === guestName && m.connected);
+          guestKey = member?.key ?? msg.key;
+          const old = h.conns.get(guestKey);
+          if (old && old !== conn) { try { old.close(); } catch { /* ignore */ } }
           h.conns.set(guestKey, conn);
           if (h.game) {
             const g = clone(h.game);
-            const player = g.players.find((p) => p.key === guestKey);
-            if (player?.disconnected) {
-              player.disconnected = false;
-              log(g, `${player.name} رجع اللعبة`);
-              if (h.timer.grant === "disc" && g.turn === player.id) h.timer.grant = null;
+            const player = g.players.find((p) => p.key === guestKey)
+              ?? g.players.find((p) => !p.bot && p.name === guestName);
+            if (player) {
+              player.key = guestKey; // رجع بمفتاح جديد؟ مكانه هو هو
+              if (player.disconnected) {
+                player.disconnected = false;
+                log(g, `${player.name} رجع اللعبة`);
+                if (h.timer.grant === "disc" && g.turn === player.id) h.timer.grant = null;
+              }
               h.game = g;
             }
           }
+          // رد فوري بـ snapshot على أي hello، حتى لو العضو كان موجود
+          const snapshot = makeSnapshot(h);
+          if (conn.open) conn.send(snapshot);
+          else conn.once("open", () => conn.send(makeSnapshot(h)));
           broadcast();
         } else if (msg.type === "action" && guestKey) {
           hostDispatch(h, guestKey, msg.action);
@@ -886,7 +992,8 @@ export default function App() {
       });
       conn.on("close", () => {
         const h = hostRef.current; if (!h || !guestKey) return;
-        if (h.conns.get(guestKey) === conn) h.conns.delete(guestKey);
+        if (h.conns.get(guestKey) !== conn) return; // في اتصال أجدد مكانه، متعلّمش عليه disconnected
+        h.conns.delete(guestKey);
         setConnected(h.room, guestKey, false);
         if (h.game) {
           const g = clone(h.game);
@@ -903,58 +1010,159 @@ export default function App() {
         }
         broadcast();
       });
+      conn.on("error", () => { /* قفل الاتصال هيتعامل معاه */ });
+    });
+    peer.on("disconnected", () => {
+      if (!peer.destroyed) { try { peer.reconnect(); } catch { /* ignore */ } }
     });
     peer.on("error", (err) => {
-      if (err.type === "unavailable-id" && attempt < 5) { peer.destroy(); createRoomPeer(attempt + 1); return; }
+      if (err.type === "unavailable-id") {
+        // بعد ريفريش الهوست الـ id القديم ممكن يفضل محجوز ثواني: استنى وجرّب نفس الكود
+        if (restore && attempt < 14) {
+          peer.destroy();
+          setTimeout(() => createRoomPeer(attempt + 1, restore), 1500);
+          return;
+        }
+        if (!restore && attempt < 5) { peer.destroy(); createRoomPeer(attempt + 1); return; }
+      }
+      if (hostRef.current?.peer === peer) return; // شغال خلاص، الخطأ ده عابر
       setConnecting(false);
-      setError("حصلت مشكلة في الاتصال، جرب تاني");
+      setError(restore
+        ? "معرفناش نرجع أوضتك، جرب تعمل ريفريش تاني"
+        : "حصلت مشكلة في الاتصال، جرب تاني");
     });
   }
 
   // ---------- الضيف ----------
-  function joinRoomPeer(codeRaw: string) {
-    const displayName = name.trim();
+  function joinRoomPeer(codeRaw: string, nameOverride?: string) {
+    const displayName = (nameOverride ?? name).trim();
     const code = normalizeCode(codeRaw);
     if (!displayName) { setError("اكتب اسمك الأول"); return; }
     if (code.length < 4) { setError("اكتب كود الأوضة صح"); return; }
+    // نضّف أي محاولة قديمة قبل ما نبدأ من جديد
+    if (guestRef.current) {
+      const old = guestRef.current;
+      old.leaving = true;
+      if (old.helloTimer) clearInterval(old.helloTimer);
+      if (old.tick) clearInterval(old.tick);
+      if (old.reconnectTimer) clearTimeout(old.reconnectTimer);
+      old.peer.destroy();
+      guestRef.current = null;
+    }
     storeSet("qadat-name", displayName);
-    setError(""); setConnecting(true); setHostGone(false);
-    const peer = new Peer();
-    guestRef.current = { peer, conn: null, code, leaving: false, retries: 0 };
-    peer.on("open", () => connectToHost());
-    peer.on("error", (err) => {
-      if (err.type === "peer-unavailable") {
-        setConnecting(false);
-        setError("الكود ده مش موجود، أو الأدمن قفل اللعبة");
+    setName(displayName);
+    setError(""); setJoinFailed(null); setConnecting(true); setHostGone(false);
+    const peer = new Peer(PEER_OPTS);
+    const ctx: GuestCtx = {
+      peer, conn: null, code, name: displayName, leaving: false, retries: 0,
+      joinedOnce: false, startedAt: Date.now(), connStartedAt: Date.now(),
+      connOpenedAt: null, helloTimer: null, tick: null, reconnectTimer: null,
+    };
+    guestRef.current = ctx;
+    // مراقب الدخول: اتصال علقان يتبدل، ولو الدخول طول نعرض خطأ وإعادة محاولة
+    ctx.tick = setInterval(() => {
+      if (ctx.leaving || guestRef.current !== ctx) return;
+      if (!ctx.joinedOnce && joinTimedOut(ctx.startedAt, Date.now())) {
+        failJoin(ctx);
+        return;
       }
+      if (ctx.conn && connStuck(ctx.connOpenedAt, ctx.connStartedAt, Date.now())) {
+        try { ctx.conn.close(); } catch { /* ignore */ }
+        connectToHost();
+      }
+    }, 700);
+    peer.on("open", () => connectToHost());
+    peer.on("disconnected", () => {
+      if (!peer.destroyed && !ctx.leaving) { try { peer.reconnect(); } catch { /* ignore */ } }
+    });
+    peer.on("error", (err) => {
+      if (ctx.leaving) return;
+      if (err.type === "peer-unavailable") {
+        // الأدمن ممكن يكون بيعمل ريفريش ويرجع: كمّل محاولة لحد ما الوقت يخلص
+        if (ctx.joinedOnce) setHostGone(true);
+        scheduleGuestReconnect(ctx);
+        return;
+      }
+      if (err.type === "network" || err.type === "server-error" || err.type === "socket-error" || err.type === "socket-closed") {
+        if (!peer.destroyed) { try { peer.reconnect(); } catch { /* ignore */ } }
+        scheduleGuestReconnect(ctx);
+        return;
+      }
+      // أي خطأ تاني: جرّب اتصال جديد بدل ما نعلّق على «بندخلك»
+      scheduleGuestReconnect(ctx);
     });
   }
 
+  function failJoin(ctx: GuestCtx) {
+    ctx.leaving = true;
+    if (ctx.helloTimer) clearInterval(ctx.helloTimer);
+    if (ctx.tick) clearInterval(ctx.tick);
+    if (ctx.reconnectTimer) clearTimeout(ctx.reconnectTimer);
+    ctx.peer.destroy();
+    if (guestRef.current === ctx) guestRef.current = null;
+    setConnecting(false);
+    setError("معرفناش ندخّلك الأوضة، اتأكد إن الأدمن فاتح اللعبة والنت شغال عندك، وجرّب تاني");
+    setJoinFailed({ code: ctx.code, name: ctx.name });
+  }
+
+  function scheduleGuestReconnect(ctx: GuestCtx) {
+    if (ctx.leaving || ctx.reconnectTimer) return;
+    ctx.retries++;
+    ctx.reconnectTimer = setTimeout(() => {
+      ctx.reconnectTimer = null;
+      if (!ctx.leaving && guestRef.current === ctx && !ctx.peer.destroyed) connectToHost();
+    }, reconnectDelayMs(ctx.retries));
+  }
+
   function connectToHost() {
-    const ctx = guestRef.current; if (!ctx) return;
+    const ctx = guestRef.current; if (!ctx || ctx.leaving || ctx.peer.destroyed) return;
+    if (ctx.helloTimer) { clearInterval(ctx.helloTimer); ctx.helloTimer = null; }
     const conn = ctx.peer.connect(peerIdForCode(ctx.code), { reliable: true });
     ctx.conn = conn;
+    ctx.connStartedAt = Date.now();
+    ctx.connOpenedAt = null;
+    const sendHello = () => {
+      if (conn.open && guestRef.current === ctx) {
+        conn.send({ type: "hello", key: myKey, name: ctx.name } satisfies ClientMessage);
+      }
+    };
     conn.on("open", () => {
-      ctx.retries = 0;
-      conn.send({ type: "hello", key: myKey, name: name.trim() } satisfies ClientMessage);
+      ctx.connOpenedAt = Date.now();
+      sendHello();
+      // عيد الـ hello لحد ما يوصل snapshot، عشان لو أول واحدة ضاعت
+      if (ctx.helloTimer) clearInterval(ctx.helloTimer);
+      ctx.helloTimer = setInterval(sendHello, HELLO_RETRY_MS);
     });
     conn.on("data", (raw) => {
       const msg = raw as HostMessage;
       if (msg.type === "reject") {
         setError(msg.reason); setConnecting(false); setSnap(null); setMode("home");
-        ctx.leaving = true; ctx.peer.destroy(); guestRef.current = null;
+        setJoinFailed(null);
+        storeRemove(SESSION_KEY); savedGuestRef.current = "";
+        ctx.leaving = true;
+        if (ctx.helloTimer) clearInterval(ctx.helloTimer);
+        if (ctx.tick) clearInterval(ctx.tick);
+        ctx.peer.destroy(); guestRef.current = null;
         return;
       }
+      if (!ctx.joinedOnce) {
+        ctx.joinedOnce = true;
+        putRoomInUrl(ctx.code);
+      }
+      ctx.retries = 0;
+      if (ctx.helloTimer) { clearInterval(ctx.helloTimer); ctx.helloTimer = null; }
+      persistGuest(ctx.code, ctx.name);
       setSnap(msg); setMode("guest"); setConnecting(false); setHostGone(false);
     });
     conn.on("close", () => {
-      if (ctx.leaving) return;
-      setHostGone(true);
-      // محاولة رجوع لنفس الأوضة بنفس المفتاح
-      if (ctx.retries < 20) {
-        ctx.retries++;
-        setTimeout(() => { if (!ctx.leaving && !ctx.peer.destroyed) connectToHost(); }, 3000);
-      }
+      if (ctx.leaving || ctx.conn !== conn) return;
+      if (ctx.helloTimer) { clearInterval(ctx.helloTimer); ctx.helloTimer = null; }
+      if (ctx.joinedOnce) setHostGone(true);
+      scheduleGuestReconnect(ctx);
+    });
+    conn.on("error", () => {
+      if (ctx.leaving || ctx.conn !== conn) return;
+      scheduleGuestReconnect(ctx);
     });
   }
 
@@ -972,11 +1180,18 @@ export default function App() {
       hostRef.current = null;
     }
     if (guestRef.current) {
-      guestRef.current.leaving = true;
-      guestRef.current.peer.destroy();
+      const ctx = guestRef.current;
+      ctx.leaving = true;
+      if (ctx.helloTimer) clearInterval(ctx.helloTimer);
+      if (ctx.tick) clearInterval(ctx.tick);
+      if (ctx.reconnectTimer) clearTimeout(ctx.reconnectTimer);
+      ctx.peer.destroy();
       guestRef.current = null;
     }
-    setSnap(null); setMode("home"); setHostGone(false); setError("");
+    // الخروج اليدوي بس هو اللي يمسح الجلسة
+    storeRemove(SESSION_KEY);
+    savedGuestRef.current = "";
+    setSnap(null); setMode("home"); setHostGone(false); setError(""); setJoinFailed(null);
     history.replaceState(null, "", location.pathname);
   }
 
@@ -1053,6 +1268,12 @@ export default function App() {
             )}
             </>)}
             {error && <p className="errorNote">{error}</p>}
+            {joinFailed && !connecting && (
+              <button className="bigBtn" onClick={() => joinRoomPeer(joinFailed.code, joinFailed.name)}>
+                جرّب تدخل تاني
+              </button>
+            )}
+            {connecting && <p className="note">بنوصّلك بالأوضة، استنى ثواني...</p>}
           </section>
         </main>
       </div>
