@@ -11,7 +11,7 @@ import { normalizeCode, type ClientMessage, type HostMessage } from "./room";
 // فميتقابلوش أبدًا. النشر على الكل والاشتراك على الكل، والتكرار بيتلغي
 // بمعرّف رسالة فريد.
 export const BROKERS = [
-  "wss://broker.hivemq.com:8884/mqtt",
+  "wss://mqtt-dashboard.com:8884/mqtt",
   "wss://broker.emqx.io:8084/mqtt",
   "wss://test.mosquitto.org:8081/mqtt",
 ];
