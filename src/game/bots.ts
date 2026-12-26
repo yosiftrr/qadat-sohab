@@ -44,7 +44,7 @@ export function botDevelop(s: GameState, pid: number) {
   }
 }
 
-// البوت المزنوق بيبيع بيوت عشان يغطي الدين (مفيش رهن)
+// البوت السالب بيبيع بيوت عشان يرجع موجب (مفيش رهن)
 export function botSellHouses(s: GameState, pid: number) {
   const p = s.players[pid];
   let guard = 0;
@@ -64,13 +64,8 @@ export function botAcceptsTrade(s: GameState, offer: TradeOffer): boolean {
   return receives >= gives * 1.05;
 }
 
-export function botBailout(s: GameState, pid: number): number {
-  const need = -s.players[pid].cash + 50;
-  const savior = s.players.find((p) => p.bot && p.alive && p.id !== pid && p.cash > need + 700);
-  return savior ? savior.id : -1;
-}
-
-// البوت المزنوق بعد البيوت بيبيع بلاد للبنك، اللي مش مكملة مجموعة الأول
+// البوت السالب بعد البيوت بيبيع بلاد للبنك، اللي مش مكملة مجموعة الأول.
+// لو بعد كل ده لسه سالب، الهوست بيخليه ينسحب بدل ما اللعبة تعلق.
 export function botSellAssets(s: GameState, pid: number) {
   botSellHouses(s, pid);
   let guard = 0;

@@ -10,7 +10,8 @@ export interface Player {
   cash: number; pos: number; alive: boolean; prison: number; skip: number; disconnected: boolean;
 }
 export interface PropState { owner: number; houses: number }
-export type Phase = "roll" | "buy" | "end" | "debt" | "over";
+// مفيش مرحلة دين: الرصيد بيبقى سالب عادي واللاعب واقف لحد ما يرجع موجب أو ينسحب
+export type Phase = "roll" | "buy" | "end" | "over";
 
 export interface TradeOffer {
   from: number; to: number; giveCash: number; getCash: number; giveProps: number[]; getProps: number[];
@@ -133,7 +134,6 @@ export function sellProperty(s: GameState, pid: number, tileIdx: number): boolea
   s.players[pid].cash += value;
   p.owner = -1; p.houses = 0;
   log(s, `${s.players[pid].name} باع ${TILES[tileIdx].name} للبنك بـ $${value}`);
-  if (s.phase === "debt" && s.players[pid].cash >= 0) s.phase = "end";
   return true;
 }
 
@@ -148,46 +148,40 @@ export function buy(s: GameState, pid: number, tileIdx: number): boolean {
   return true;
 }
 
-// دفع مبلغ؛ لو الفلوس بقت سالبة بيدخل مرحلة الدين (إنقاذ أو إفلاس، مفيش رهن)
+// دفع مبلغ: لو الفلوس مكفتش الرصيد بيبقى سالب عادي، مفيش كارت إفلاس
+// ولا إخراج تلقائي. وهو سالب ميقدرش يرمي النرد، بس يقدر يبيع بلد للبنك،
+// ينزّل بيت، يعمل ديل (يبيع بلده لحد أو حد يسلفه)، أو ينسحب بنفسه.
 export function pay(s: GameState, pid: number, amount: number, to: number, why: string) {
   if (amount <= 0) return;
+  const wasNegative = s.players[pid].cash < 0;
   s.players[pid].cash -= amount;
   if (to >= 0) s.players[to].cash += amount;
   log(s, `${s.players[pid].name} دفع $${amount} ${why}`);
   if (s.players[pid].cash < 0 && s.players[pid].alive) {
-    s.phase = "debt";
     s.debtTo = to;
-    log(s, `${s.players[pid].name} فلوسه خلصت، يا حد ينقذه يا يفلس`);
+    if (!wasNegative) {
+      log(s, `${s.players[pid].name} رصيده بقى بالسالب ($${s.players[pid].cash})، مش هيلعب لحد ما يرجع موجب`);
+    }
   }
 }
 
-export function bailOut(s: GameState, savior: number, pid: number): boolean {
-  const need = -s.players[pid].cash + 50;
-  if (savior === pid || s.players[savior].cash < need) return false;
-  s.players[savior].cash -= need;
-  s.players[pid].cash += need;
-  log(s, `${s.players[savior].name} أنقذ ${s.players[pid].name} واداله $${need}`);
-  if (s.phase === "debt") s.phase = "end";
-  return true;
-}
-
-export function declareBankrupt(s: GameState, pid: number) {
+// انسحاب اختياري وهو سالب: بيطلع من اللعبة وبلاده بتروح للي ليه الدين (أو البنك)
+export function surrender(s: GameState, pid: number) {
   const p = s.players[pid];
+  if (!p.alive) return;
   p.alive = false;
   s.props.forEach((pr) => {
     if (pr.owner === pid) {
-      pr.owner = s.debtTo >= 0 && s.players[s.debtTo].alive ? s.debtTo : -1;
+      pr.owner = s.debtTo >= 0 && s.debtTo !== pid && s.players[s.debtTo].alive ? s.debtTo : -1;
       pr.houses = 0;
     }
   });
-  log(s, `${p.name} فلس وطلع من اللعبة`);
+  log(s, `${p.name} انسحب وطلع من اللعبة`);
   const alive = s.players.filter((x) => x.alive);
   if (alive.length === 1) {
     s.winner = alive[0].id;
     s.phase = "over";
     log(s, `الفايز هو ${alive[0].name}`);
-  } else {
-    s.phase = "roll";
   }
 }
 
@@ -200,7 +194,7 @@ const SURPRISE = [
   { text: "استثمار جاب فلوس", cash: 150 }, { text: "دفع مخالفة", cash: -60 },
   { text: "روح القاهرة على طول", moveTo: 9 }, { text: "ارجع 3 خطوات", back: 3 },
   { text: "روح مطار القاهرة", moveTo: 5 }, { text: "روح السجن", prison: true },
-  { text: "عدّي على البداية وخد $200", moveTo: 0, cash: 200 },
+  { text: "روح البداية على طول", moveTo: 0 },
 ];
 type Card = { text: string; cash?: number; moveTo?: number; back?: number; prison?: boolean; collectEach?: number; payEach?: number };
 
@@ -213,16 +207,36 @@ export function drawCard(s: GameState, pid: number, kind: "treasure" | "surprise
     if (card.cash > 0) p.cash += card.cash;
     else pay(s, pid, -card.cash, -1, "للكارت");
   }
-  if (card.collectEach) s.players.forEach((x) => { if (x.alive && x.id !== pid) { x.cash -= card.collectEach!; p.cash += card.collectEach!; } });
-  if (card.payEach) s.players.forEach((x) => { if (x.alive && x.id !== pid) { x.cash += card.payEach!; p.cash -= card.payEach!; } });
-  if (card.moveTo !== undefined) p.pos = card.moveTo;
-  if (card.back) p.pos = (p.pos - card.back + 40) % 40;
-  if (card.prison) { p.pos = POS.prison; p.prison = 2; }
+  if (card.collectEach) {
+    s.players.forEach((x) => {
+      if (x.alive && x.id !== pid) pay(s, x.id, card.collectEach!, pid, `لـ${p.name} (كارت)`);
+    });
+  }
+  if (card.payEach) {
+    s.players.forEach((x) => {
+      if (x.alive && x.id !== pid) pay(s, pid, card.payEach!, x.id, `لـ${x.name} (كارت)`);
+    });
+  }
+  if (card.moveTo !== undefined) {
+    const from = p.pos;
+    p.pos = card.moveTo;
+    // كارت حرّكه ولفّ وعدّى على البداية (مثلًا كان في الصين وراح مصر) ياخد $200،
+    // ولو وقف على البداية بالظبط ياخد $300 زي النرد
+    if (card.moveTo === 0 && from !== 0) {
+      p.cash += 300;
+      log(s, `${p.name} وقف على البداية +$300`);
+    } else if (card.moveTo < from) {
+      p.cash += 200;
+      log(s, `${p.name} عدّى البداية +$200`);
+    }
+  }
+  if (card.back) p.pos = (p.pos - card.back + 40) % 40; // الرجوع لورا مفيهوش فلوس بداية
+  if (card.prison) { p.pos = POS.prison; p.prison = 2; } // السجن مفيهوش فلوس بداية
   return card;
 }
 
 // نتيجة الوقوف على خانة بعد الحركة
-export type LandResult = "end" | "buyPrompt" | "debt";
+export type LandResult = "end" | "buyPrompt";
 export function resolveLanding(s: GameState, pid: number, diceTotal: number, rng = Math.random): LandResult {
   const p = s.players[pid], t = TILES[p.pos], pr = s.props[p.pos];
   if (p.pos === POS.goPrison) {
@@ -238,15 +252,14 @@ export function resolveLanding(s: GameState, pid: number, diceTotal: number, rng
   if (t.kind === "tax") {
     const amount = t.taxPercent ? Math.round(Math.max(p.cash, 0) * t.taxPercent / 100) : (t.taxFlat ?? 0);
     pay(s, pid, amount, -1, "ضريبة");
-    return (s.phase as Phase) === "debt" ? "debt" : "end";
+    return "end";
   }
   if (t.kind === "treasure" || t.kind === "surprise") {
     drawCard(s, pid, t.kind, rng);
-    if ((s.phase as Phase) === "debt") return "debt";
+    if (p.cash < 0) return "end"; // سالب: مفيش شراء، يقف لحد ما يرجع موجب
     if (TILES[p.pos].price && s.props[p.pos].owner === -1) return "buyPrompt";
     if (TILES[p.pos].price && s.props[p.pos].owner >= 0 && s.props[p.pos].owner !== pid) {
       pay(s, pid, rentOf(s, p.pos, diceTotal), s.props[p.pos].owner, `إيجار في ${TILES[p.pos].name}`);
-      return (s.phase as Phase) === "debt" ? "debt" : "end";
     }
     return "end";
   }
@@ -254,7 +267,7 @@ export function resolveLanding(s: GameState, pid: number, diceTotal: number, rng
   if (t.price && pr.owner >= 0 && pr.owner !== pid) {
     // إيجار عادي حتى لو صاحب البلد في السجن
     pay(s, pid, rentOf(s, p.pos, diceTotal), pr.owner, `إيجار في ${t.name}`);
-    return (s.phase as Phase) === "debt" ? "debt" : "end";
+    return "end";
   }
   return "end";
 }
@@ -281,7 +294,11 @@ export function tradeValue(s: GameState, props: number[], cash: number, forPlaye
 }
 export function executeTrade(s: GameState, offer: TradeOffer): boolean {
   const a = s.players[offer.from], b = s.players[offer.to];
-  if (a.cash < offer.giveCash || b.cash < offer.getCash) return false;
+  if (!a?.alive || !b?.alive) return false;
+  // السالب يقدر يستلم فلوس (سلفة) أو يبيع بلده مقابل فلوس،
+  // بس محدش يدفع فلوس أكتر من اللي معاه
+  if (offer.giveCash > 0 && a.cash < offer.giveCash) return false;
+  if (offer.getCash > 0 && b.cash < offer.getCash) return false;
   if (!offer.giveProps.every((i) => s.props[i].owner === offer.from)) return false;
   if (!offer.getProps.every((i) => s.props[i].owner === offer.to)) return false;
   a.cash += offer.getCash - offer.giveCash;

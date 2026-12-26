@@ -110,13 +110,25 @@ describe("action authorization (host validates guests)", () => {
     expect(authorizeAction(room, game, "g1", { kind: "buy" })).toBe(false);
     expect(authorizeAction(room, game, admin.key, { kind: "decline" })).toBe(true);
   });
-  it("only the debtor can declare bankruptcy, others can bail", () => {
+  it("negative player cannot roll or end turn, can sell/deal/surrender", () => {
     const { room, game } = setup();
-    game.phase = "debt";
-    game.players[0].cash = -50;
-    expect(authorizeAction(room, game, admin.key, { kind: "bankrupt" })).toBe(true);
-    expect(authorizeAction(room, game, "g1", { kind: "bankrupt" })).toBe(false);
-    expect(authorizeAction(room, game, "g1", { kind: "bail" })).toBe(true);
+    game.players[0].cash = -50; // الأدمن دوره وسالب
+    game.props[9].owner = 0;
+    expect(authorizeAction(room, game, admin.key, { kind: "roll" })).toBe(false);
+    game.phase = "end";
+    expect(authorizeAction(room, game, admin.key, { kind: "endTurn" })).toBe(false);
+    expect(authorizeAction(room, game, admin.key, { kind: "sellProperty", tile: 9 })).toBe(true);
+    expect(authorizeAction(room, game, admin.key, { kind: "surrender" })).toBe(true);
+    expect(authorizeAction(room, game, "g1", { kind: "surrender" })).toBe(false); // موجب
+    // حد يسلفه بديل عادي وهو سالب، أو يشتري بلده
+    const loan = { to: 0, giveCash: 100, getCash: 0, giveProps: [], getProps: [] };
+    expect(authorizeAction(room, game, "g1", { kind: "tradeOffer", offer: loan })).toBe(true);
+    const sellLand = { to: 1, giveCash: 0, getCash: 150, giveProps: [9], getProps: [] };
+    expect(authorizeAction(room, game, admin.key, { kind: "tradeOffer", offer: sellLand })).toBe(true);
+    // رجع موجب: يقدر ينهي دوره
+    game.players[0].cash = 10;
+    expect(authorizeAction(room, game, admin.key, { kind: "endTurn" })).toBe(true);
+    expect(authorizeAction(room, game, admin.key, { kind: "surrender" })).toBe(false);
   });
   it("only the admin chooses bots and starts, in the waiting room", () => {
     const room = createRoom("ABC123", admin);
@@ -166,9 +178,12 @@ describe("action authorization (host validates guests)", () => {
     game.props[27].owner = 0; // شركة المية بتاعة الأدمن ودوره
     expect(authorizeAction(room, game, admin.key, { kind: "sellProperty", tile: 27 })).toBe(true);
     expect(authorizeAction(room, game, "g1", { kind: "sellProperty", tile: 27 })).toBe(false);
-    game.phase = "debt"; game.players[0].cash = -10;
+    game.players[0].cash = -10;
     expect(authorizeAction(room, game, admin.key, { kind: "sellProperty", tile: 27 })).toBe(true);
     game.turn = 1; game.phase = "end";
+    // وهو سالب يقدر يبيع حتى لو مش دوره عشان يرجع موجب
+    expect(authorizeAction(room, game, admin.key, { kind: "sellProperty", tile: 27 })).toBe(true);
+    game.players[0].cash = 100;
     expect(authorizeAction(room, game, admin.key, { kind: "sellProperty", tile: 27 })).toBe(false);
   });
 });

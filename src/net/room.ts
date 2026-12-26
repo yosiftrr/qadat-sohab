@@ -126,8 +126,7 @@ export type ClientAction =
   | { kind: "sellProperty"; tile: number }
   | { kind: "tradeOffer"; offer: Omit<TradeOffer, "from"> }
   | { kind: "tradeRespond"; accept: boolean }
-  | { kind: "bail" }
-  | { kind: "bankrupt" }
+  | { kind: "surrender" }
   | { kind: "grant" }
   | { kind: "chat"; phrase: string }
   | { kind: "playAgain" }
@@ -176,22 +175,23 @@ export function authorizeAction(
   if (!me || me.bot || !me.alive) return false;
   switch (action.kind) {
     case "roll":
+      // وهو سالب ميقدرش يرمي النرد لحد ما يرجع موجب
+      return game.turn === me.id && game.phase === "roll" && me.cash >= 0;
     case "buy":
     case "decline":
-      return game.turn === me.id && (action.kind === "buy" || action.kind === "decline"
-        ? game.phase === "buy"
-        : game.phase === "roll");
+      return game.turn === me.id && game.phase === "buy" && me.cash >= 0;
     case "endTurn":
-      return game.turn === me.id && game.phase === "end";
+      // دوره واقف وهو سالب: مينهيش الدور غير لما يرجع موجب أو ينسحب
+      return game.turn === me.id && game.phase === "end" && me.cash >= 0;
     case "payPrison":
       return game.turn === me.id && game.phase === "roll" && me.prison > 0 && me.cash >= 50;
     case "build":
-    case "sellHouse":
       return game.turn === me.id && (game.phase === "roll" || game.phase === "end")
-        && game.props[action.tile]?.owner === me.id;
+        && me.cash >= 0 && game.props[action.tile]?.owner === me.id;
+    case "sellHouse":
     case "sellProperty":
-      // البيع للبنك في دورك بس، وينفع وانت في الدين عشان تطلع منه
-      return game.turn === me.id && (game.phase === "roll" || game.phase === "end" || game.phase === "debt")
+      // البيع للبنك/تنزيل بيت في دورك، وينفع في أي وقت وانت سالب عشان ترجع موجب
+      return (me.cash < 0 || (game.turn === me.id && (game.phase === "roll" || game.phase === "end")))
         && game.props[action.tile]?.owner === me.id;
     case "tradeOffer":
       // الديل متاح لأي لاعب في أي وقت، حتى لو مش دوره
@@ -199,14 +199,9 @@ export function authorizeAction(
         && !!game.players[action.offer.to]?.alive;
     case "tradeRespond":
       return true; // الهوست بيتحقق إن العرض موجه للاعب ده فعلًا
-    case "bail": {
-      const debtor = game.players.find((p) => p.alive && p.cash < 0);
-      return game.phase === "debt" && !!debtor && debtor.id !== me.id;
-    }
-    case "bankrupt": {
-      const debtor = game.players.find((p) => p.alive && p.cash < 0);
-      return game.phase === "debt" && debtor?.id === me.id;
-    }
+    case "surrender":
+      // الانسحاب اختيار اللي رصيده سالب، في أي وقت وهو سالب
+      return me.cash < 0;
     default:
       return false;
   }

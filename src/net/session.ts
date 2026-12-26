@@ -90,6 +90,8 @@ export function reviveHostSave(save: HostSave, adminKey: string, now = Date.now(
   const game: GameState | null = save.game ? structuredClone(save.game) : null;
   if (game) {
     game.players.forEach((p) => { p.disconnected = !p.bot && p.key !== adminKey; });
+    // جلسات قديمة من قبل إلغاء مرحلة الدين: السالب بيقف في مرحلة إنهاء اللعب
+    if ((game.phase as string) === "debt") game.phase = "end";
   }
   const playing = room.phase === "playing" && game && game.phase !== "over";
   return {

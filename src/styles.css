@@ -335,3 +335,5 @@ button:active{transform:scale(.96)}
 
 .buildings{position:absolute;bottom:1px;left:50%;transform:translateX(-50%);width:82%;height:auto;z-index:2;
   filter:drop-shadow(0 2px 3px rgba(0,0,0,.45));pointer-events:none}
+
+.pcash.negative{color:#FF8A7A}

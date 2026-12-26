@@ -5,10 +5,10 @@ import { TILES, SETS, tileRC } from "./game/board";
 import {
   type GameState, type TradeOffer, BOT_NAMES, STARTING_CASH,
   createGame, clone, cur, ownedBy, rentOf, buildCost, canBuild, build, sellHouse,
-  buy, resolveLanding, declineBuy, executeTrade, bailOut, declareBankrupt, nextTurn, log, nextRentOf, sellProperty, sellValue, PLAYER_COLORS,
+  buy, resolveLanding, declineBuy, executeTrade, surrender, nextTurn, log, nextRentOf, sellProperty, sellValue, PLAYER_COLORS,
 } from "./game/engine";
 import { playSound, setSoundOn, soundOn } from "./game/sound";
-import { botWantsBuy, botDevelop, botSellAssets, botAcceptsTrade, botBailout } from "./game/bots";
+import { botWantsBuy, botDevelop, botSellAssets, botAcceptsTrade } from "./game/bots";
 import {
   type RoomState, type Snapshot, type ClientAction, type ClientMessage, type HostMessage,
   makeRoomCode, normalizeCode, createRoom, joinRoom, setConnected,
@@ -159,7 +159,7 @@ function Cash({ value }: { value: number }) {
     });
     prev.current = value;
   }, [value]);
-  return <span className="pcash">${shown.toLocaleString()}</span>;
+  return <span className={`pcash ${shown < 0 ? "negative" : ""}`}>${shown.toLocaleString()}</span>;
 }
 
 interface Floater { id: number; text: string; good: boolean }
@@ -295,7 +295,7 @@ interface HostCtx {
   busy: boolean;
   grantUsed: boolean;
   pendingDouble: boolean;
-  debtSeq: number;
+  negativeSeq: number;
   botTimer: ReturnType<typeof setTimeout> | null;
   tick: ReturnType<typeof setInterval> | null;
   presenceTick: ReturnType<typeof setInterval> | null;
@@ -622,6 +622,11 @@ export default function App() {
     broadcast();
     const g = h.game; if (!g || g.phase === "over") return;
     const p = cur(g);
+    if (p.cash < 0) {
+      // دوره واقف وهو سالب لحد ما يرجع موجب أو ينسحب؛ البوت بيبيع عشان يرجع
+      if (p.bot) scheduleBotRecovery(h);
+      return;
+    }
     if (p.skip > 0) {
       setTimeout(() => {
         if (!h.game || h.game.phase === "over") return;
@@ -658,18 +663,22 @@ export default function App() {
   function afterAction(h: HostCtx) {
     const g = h.game; if (!g) return;
     if (g.phase === "over") { broadcast(); return; }
-    if (g.phase === "debt") { broadcast(); scheduleDebt(h); return; }
     const p = cur(g);
-    if (p.bot) { const gg = clone(g); botDevelop(gg, p.id); h.game = gg; }
+    if (p.bot && p.cash >= 0) { const gg = clone(g); botDevelop(gg, p.id); h.game = gg; }
     if (!h.pendingDouble && p.alive) {
-      // مرحلة إنهاء اللعب: يقدر يطوّر/يديل وبعدين يدوس انهي اللعب
+      // مرحلة إنهاء اللعب: يقدر يطوّر/يديل وبعدين يدوس انهي اللعب.
+      // لو رصيده سالب دوره بيقف هنا: مينهيش غير لما يرجع موجب أو ينسحب.
       const gg = clone(h.game!); gg.phase = "end"; h.game = gg;
       broadcast();
       if (p.bot) {
-        const turnId = p.id;
-        setTimeout(() => {
-          if (h.game && h.game.phase === "end" && h.game.turn === turnId) endTurn(h);
-        }, 550);
+        if (p.cash < 0) scheduleBotRecovery(h);
+        else {
+          const turnId = p.id;
+          setTimeout(() => {
+            if (h.game && h.game.phase === "end" && h.game.turn === turnId
+              && cur(h.game).cash >= 0) endTurn(h);
+          }, 550);
+        }
       }
       return;
     }
@@ -678,37 +687,51 @@ export default function App() {
       const gg = clone(h.game!); gg.phase = "roll"; log(gg, `${p.name} هيرمي تاني عشان جاب دبل`); h.game = gg;
       resetTimer(h);
       broadcast();
-      if (p.bot) scheduleBotRoll(h);
+      // وهو سالب ميرميش غير لما يرجع موجب
+      if (p.bot) { if (p.cash < 0) scheduleBotRecovery(h); else scheduleBotRoll(h); }
       return;
     }
     endTurn(h);
   }
 
-  function scheduleDebt(h: HostCtx) {
-    const seq = ++h.debtSeq;
+  // البوت السالب في دوره: يبيع بيوت وبلاد عشان يرجع موجب، ولو معرفش ينسحب
+  // بدل ما اللعبة تعلق. لو حد سلفه/اشترى منه بديل قبل ما يبيع، بيكمل دوره.
+  function scheduleBotRecovery(h: HostCtx) {
+    const seq = ++h.negativeSeq;
     setTimeout(() => {
-      if (!h.game || h.game.phase !== "debt" || seq !== h.debtSeq) return;
-      const debtor = h.game.players.find((p) => p.alive && p.cash < 0);
-      if (!debtor) return;
-      if (debtor.bot) {
-        const g = clone(h.game);
-        botSellAssets(g, debtor.id);
-        if (g.players[debtor.id].cash >= 0) { h.game = g; broadcast(); afterAction(h); return; }
-        declareBankrupt(g, debtor.id); h.game = g;
-        if (g.phase === "over") broadcast(); else endTurn(h);
-        return;
+      const g0 = h.game;
+      if (!g0 || g0.phase === "over" || seq !== h.negativeSeq) return;
+      const bot = cur(g0);
+      if (!bot.bot || !bot.alive) return;
+      if (bot.cash >= 0) { resumeBotTurn(h); return; }
+      const g = clone(g0);
+      botSellAssets(g, bot.id);
+      if (g.players[bot.id].cash >= 0) {
+        h.game = g; broadcast(); resumeBotTurn(h); return;
       }
-      const savior = botBailout(h.game, debtor.id);
-      if (savior >= 0) {
-        const g = clone(h.game);
-        if (bailOut(g, savior, debtor.id)) { h.game = g; broadcast(); afterAction(h); }
-      }
-    }, 1200);
+      surrender(g, bot.id);
+      h.game = g;
+      if (g.phase === "over") broadcast(); else endTurn(h);
+    }, 1000);
+  }
+
+  function resumeBotTurn(h: HostCtx) {
+    const g = h.game; if (!g || g.phase === "over") return;
+    const p = cur(g);
+    if (!p.bot || p.cash < 0) return;
+    if (g.phase === "roll") beginTurn(h);
+    else if (g.phase === "end") {
+      const turnId = p.id;
+      setTimeout(() => {
+        if (h.game && h.game.phase === "end" && h.game.turn === turnId
+          && cur(h.game).cash >= 0) endTurn(h);
+      }, 550);
+    }
   }
 
   async function hostRoll(h: HostCtx) {
     const g0 = h.game;
-    if (!g0 || h.busy || g0.phase !== "roll") return;
+    if (!g0 || h.busy || g0.phase !== "roll" || cur(g0).cash < 0) return;
     h.busy = true;
     const d1 = 1 + Math.floor(Math.random() * 6), d2 = 1 + Math.floor(Math.random() * 6);
     let g = clone(g0);
@@ -764,19 +787,15 @@ export default function App() {
       return;
     }
     h.game = g; h.busy = false; broadcast();
-    if (res === "debt") scheduleDebt(h);
-    else afterAction(h);
+    afterAction(h);
   }
 
   function forceEndTurn(h: HostCtx) {
     const g = h.game; if (!g || g.phase === "over") return;
+    if (cur(g).cash < 0) return; // دوره واقف وهو سالب، الوقت ميطلعوش
     const gg = clone(g);
     log(gg, "الوقت خلص، الدور هيعدي");
     if (gg.phase === "buy") declineBuy(gg, gg.turn);
-    if (gg.phase === "debt") {
-      const debtor = gg.players.find((p) => p.alive && p.cash < 0);
-      if (debtor) declareBankrupt(gg, debtor.id);
-    }
     h.game = gg; h.pendingDouble = false;
     if (gg.phase === "over") broadcast();
     else endTurn(h);
@@ -785,6 +804,7 @@ export default function App() {
   function hostTick(h: HostCtx) {
     const g = h.game;
     if (!g || h.room.phase !== "playing" || g.phase === "over" || h.busy) return;
+    if (cur(g).cash < 0) return; // التايمر واقف طول ما صاحب الدور سالب
     const now = Date.now();
     if (!h.timer.grant && now > h.timer.endsAt) {
       if (!h.grantUsed) {
@@ -875,9 +895,6 @@ export default function App() {
         else if (action.kind === "sellHouse") sellHouse(g, actor.id, action.tile);
         else sellProperty(g, actor.id, action.tile);
         h.game = g; broadcast();
-        if (action.kind === "sellProperty" && g.phase === "end" && h.game.phase === "end") {
-          // طلع من الدين بالبيع، يكمل مرحلة إنهاء اللعب
-        }
         return;
       }
       case "tradeOffer": {
@@ -893,6 +910,7 @@ export default function App() {
             if (botAcceptsTrade(g, offer)) executeTrade(g, offer);
             else log(g, `${target.name} رفض الديل`);
             h.offer = null; h.game = g; broadcast();
+            resumeBotTurn(h); // لو الديل رجّع صاحب الدور موجب، يكمل
           }, 500);
         }
         return;
@@ -903,22 +921,18 @@ export default function App() {
         if (action.accept) executeTrade(g, h.offer);
         else log(g, `${actor.name} رفض الديل`);
         h.offer = null; h.game = g; broadcast();
+        resumeBotTurn(h); // سلفة/بيع بلد رجّع البوت موجب؟ يكمل دوره
         return;
       }
-      case "bail": {
-        if (!h.game || !actor) return;
-        const debtor = h.game.players.find((p) => p.alive && p.cash < 0);
-        if (!debtor) return;
+      case "surrender": {
+        if (!h.game || !actor || actor.cash >= 0) return;
         const g = clone(h.game);
-        if (bailOut(g, actor.id, debtor.id)) { h.game = g; h.debtSeq++; broadcast(); afterAction(h); }
-        return;
-      }
-      case "bankrupt": {
-        if (!h.game || !actor) return;
-        const g = clone(h.game);
-        declareBankrupt(g, actor.id);
-        h.game = g; h.debtSeq++;
-        if (g.phase === "over") broadcast(); else endTurn(h);
+        const wasTurn = g.turn === actor.id;
+        surrender(g, actor.id);
+        h.game = g; h.negativeSeq++;
+        if (g.phase === "over") broadcast();
+        else if (wasTurn) endTurn(h);
+        else broadcast();
         return;
       }
     }
@@ -1017,7 +1031,7 @@ export default function App() {
       offer: save?.offer ?? null, chat: save?.chat ?? [],
       diceSeq: save?.diceSeq ?? 0, focusTile: save?.focusTile ?? 9,
       busy: false, grantUsed: save?.grantUsed ?? false,
-      pendingDouble: save?.pendingDouble ?? false, debtSeq: 0,
+      pendingDouble: save?.pendingDouble ?? false, negativeSeq: 0,
       botTimer: null, tick: null, presenceTick: null,
     };
     hostRef.current = h;
@@ -1066,13 +1080,14 @@ export default function App() {
           persistHost(h, true);
           // كمّل اللعبة من مكان ما وقفت بعد الريفريش
           if (h.game && h.room.phase === "playing" && h.game.phase !== "over") {
-            if (h.game.phase === "debt") scheduleDebt(h);
-            else if (cur(h.game).skip > 0) beginTurn(h);
-            else if (cur(h.game).bot && h.game.phase === "roll") scheduleBotRoll(h);
+            if (cur(h.game).cash < 0 && cur(h.game).bot) scheduleBotRecovery(h);
+            else if (cur(h.game).skip > 0 && cur(h.game).cash >= 0) beginTurn(h);
+            else if (cur(h.game).bot && h.game.phase === "roll" && cur(h.game).cash >= 0) scheduleBotRoll(h);
             else if (cur(h.game).bot && h.game.phase === "end") {
               const turnId = h.game.turn;
               setTimeout(() => {
-                if (h.game && h.game.phase === "end" && h.game.turn === turnId) endTurn(h);
+                if (h.game && h.game.phase === "end" && h.game.turn === turnId
+                  && cur(h.game).cash >= 0) endTurn(h);
               }, 800);
             }
           }
@@ -1383,7 +1398,7 @@ export default function App() {
     const o = game.props[idxs[0]].owner;
     if (o >= 0 && idxs.every((i) => game.props[i].owner === o)) fullSets.add(`${o}:${setId}`);
   }
-  const debtor = game.phase === "debt" ? game.players.find((p) => p.alive && p.cash < 0) : undefined;
+  const myNegative = me.alive && me.cash < 0;
 
   return (
     <div className="page gamePage" ref={screenRef}>
@@ -1448,13 +1463,19 @@ export default function App() {
               {game.phase === "over" ? `الفايز هو ${game.players[game.winner]?.name}`
                 : myTurn ? "دورك" : `دور ${current.name}`}
             </div>
-            {myTurn && game.phase === "roll" && (
+            {myTurn && game.phase === "roll" && me.cash >= 0 && (
               <div className="centreBtns">
                 <button className="rollBtn centreBtn" onClick={() => dispatch({ kind: "roll" })}>ارمي النرد</button>
                 {me.prison > 0 && me.cash >= 50 && (
                   <button className="ghostBtn centreBtn prisonBtn" onClick={() => dispatch({ kind: "payPrison" })}>ادفع $50 واطلع من السجن</button>
                 )}
                 <button className="ghostBtn centreBtn dealCentreBtn" onClick={() => setTradeOpen(true)}>اعمل ديل</button>
+              </div>
+            )}
+            {myTurn && myNegative && (
+              <div className="centreBtns">
+                <button className="ghostBtn centreBtn dealCentreBtn" onClick={() => setTradeOpen(true)}>اعمل ديل</button>
+                <button className="dangerBtn centreBtn" onClick={() => dispatch({ kind: "surrender" })}>انسحب واطلع</button>
               </div>
             )}
             {!myTurn && game.phase !== "over" && (
@@ -1468,10 +1489,10 @@ export default function App() {
                 <button className="ghostBtn centreBtn" onClick={() => dispatch({ kind: "decline" })}>عدّي</button>
               </div>
             )}
-            {myTurn && game.phase === "end" && (
+            {myTurn && game.phase === "end" && me.cash >= 0 && (
               <button className="rollBtn centreBtn" onClick={() => { dispatch({ kind: "endTurn" }); setSheetOpen(false); }}>انهي اللعب</button>
             )}
-            {game.phase !== "over" && <TimerBar endsAt={timer.endsAt} />}
+            {game.phase !== "over" && current.cash >= 0 && <TimerBar endsAt={timer.endsAt} />}
             <div className="log">{game.log.slice(0, 2).map((l, i) => <div key={`${l}-${i}`}>{l}</div>)}</div>
           </div>
         </section>
@@ -1537,7 +1558,7 @@ export default function App() {
           showBuy={game.phase === "buy" && myTurn && selected === me.pos}
           onBuy={() => { dispatch({ kind: "buy" }); setSheetOpen(false); }}
           onDecline={() => { dispatch({ kind: "decline" }); setSheetOpen(false); }}
-          myProp={prop.owner === me.id && myTurn && (game.phase === "roll" || game.phase === "end" || game.phase === "debt")}
+          myProp={prop.owner === me.id && (myNegative || (myTurn && (game.phase === "roll" || game.phase === "end")))}
           sellVal={sellValue(game, selected)}
           onSellProperty={() => { dispatch({ kind: "sellProperty", tile: selected }); setSheetOpen(false); }}
           canBuildHere={myProp && canBuild(game, me.id, selected)}
@@ -1552,7 +1573,7 @@ export default function App() {
 
       {game.phase !== "over" && (
         <div className="actionBar">
-          {myTurn && game.phase === "roll" && <>
+          {myTurn && game.phase === "roll" && me.cash >= 0 && <>
             <button className="rollBtn" onClick={() => dispatch({ kind: "roll" })}>ارمي النرد</button>
             {me.prison > 0 && me.cash >= 50 && (
               <button className="ghostBtn prisonBtn" onClick={() => dispatch({ kind: "payPrison" })}>ادفع $50 واطلع</button>
@@ -1563,12 +1584,19 @@ export default function App() {
               اشتري {TILES[me.pos].name} بـ ${TILES[me.pos].price}</button>
             <button className="ghostBtn" onClick={() => { dispatch({ kind: "decline" }); setSheetOpen(false); }}>عدّي</button>
           </>}
-          {myTurn && game.phase === "end" && <>
+          {myTurn && game.phase === "end" && me.cash >= 0 && <>
             <button className="rollBtn" onClick={() => { dispatch({ kind: "endTurn" }); setSheetOpen(false); }}>انهي اللعب</button>
           </>}
-          {myTurn && game.phase === "debt" && <span className="actionHint">فلوسك خلصت، مستنيين الإنقاذ أو الإفلاس</span>}
+          {myTurn && myNegative && <>
+            <span className="actionHint">رصيدك بالسالب (${me.cash})، بيع بلد أو نزّل بيت أو اعمل ديل عشان ترجع موجب وتلعب</span>
+            <button className="dangerBtn" onClick={() => dispatch({ kind: "surrender" })}>انسحب واطلع</button>
+          </>}
           {!myTurn && <>
-            <span className="actionHint"><span className="bannerDot" style={{ background: current.color }} /> دور {current.name}{current.bot ? "" : "، مستنيينه يلعب"}</span>
+            <span className="actionHint"><span className="bannerDot" style={{ background: current.color }} /> دور {current.name}
+              {current.cash < 0 ? "، رصيده بالسالب ومستني يرجع موجب" : current.bot ? "" : "، مستنيينه يلعب"}</span>
+            {myNegative && (
+              <button className="dangerBtn" onClick={() => dispatch({ kind: "surrender" })}>انسحب واطلع</button>
+            )}
             {timer.grant && current.id !== me.id && (
               <button className="grantBtn" onClick={() => dispatch({ kind: "grant" })}>
                 {timer.grant === "disc" ? "اديله دقيقة زيادة عشان يرجع" : "اديله دقيقتين زيادة"}
@@ -1577,24 +1605,6 @@ export default function App() {
           </>}
           <button className="ghostBtn dealBtn" onClick={() => setTradeOpen(true)}>ديل</button>
         </div>
-      )}
-
-      {debtor && (
-        <Modal>
-          <h3>{debtor.name} فلوسه خلصت</h3>
-          <p>محتاج ${-debtor.cash} عشان يكمل. حد ينقذه أو يفلس ويطلع.</p>
-          <div className="cardBtns wrap">
-            {debtor.id !== me.id && me.alive && me.cash >= -debtor.cash + 50 && (
-              <button className="buyBtn" onClick={() => dispatch({ kind: "bail" })}>
-                أنقذه واديله ${-debtor.cash + 50}
-              </button>
-            )}
-            {debtor.id === me.id && (
-              <button className="dangerBtn" onClick={() => dispatch({ kind: "bankrupt" })}>أفلس وأطلع</button>
-            )}
-            {debtor.id !== me.id && <p className="note">مستنيين نشوف حد هينقذه ولا هيفلس...</p>}
-          </div>
-        </Modal>
       )}
 
       {tradeOpen && game.phase !== "over" && (
@@ -1741,8 +1751,8 @@ function TradeModal({ game, from, onClose, onSend }: {
       <div className="tradeCols">
         <div>
           <h4>هتدي</h4>
-          <label className="field">فلوس<input type="number" min={0} value={giveCash}
-            onChange={(e) => setGiveCash(Math.max(0, +e.target.value))} /></label>
+          <label className="field">فلوس<input type="number" min={0} max={Math.max(0, game.players[from].cash)} value={giveCash}
+            onChange={(e) => setGiveCash(Math.min(Math.max(0, game.players[from].cash), Math.max(0, +e.target.value)))} /></label>
           {ownedBy(game, from).map(({ t, i }) => (
             <label key={i} className="check"><input type="checkbox" checked={giveProps.includes(i)}
               onChange={() => toggle(giveProps, setGiveProps, i)} /> {t.name} (${t.price})</label>
@@ -1750,14 +1760,15 @@ function TradeModal({ game, from, onClose, onSend }: {
         </div>
         <div>
           <h4>هتاخد</h4>
-          <label className="field">فلوس<input type="number" min={0} value={getCash}
-            onChange={(e) => setGetCash(Math.max(0, +e.target.value))} /></label>
+          <label className="field">فلوس<input type="number" min={0} max={Math.max(0, game.players[to]?.cash ?? 0)} value={getCash}
+            onChange={(e) => setGetCash(Math.min(Math.max(0, game.players[to]?.cash ?? 0), Math.max(0, +e.target.value)))} /></label>
           {ownedBy(game, to).map(({ t, i }) => (
             <label key={i} className="check"><input type="checkbox" checked={getProps.includes(i)}
               onChange={() => toggle(getProps, setGetProps, i)} /> {t.name} (${t.price})</label>
           ))}
         </div>
       </div>
+      <p className="note">تقدر تدي فلوس من غير مقابل (سلفة لصاحبك السالب)، أو تبيع بلدك مقابل فلوس ترجعك موجب.</p>
       <div className="cardBtns">
         <button className="buyBtn" onClick={() => onSend({ to, giveCash, getCash, giveProps, getProps })}>ابعت العرض</button>
         <button className="skipBtn" onClick={onClose}>إلغاء</button>

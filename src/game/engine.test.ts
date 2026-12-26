@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
-  createGame, STARTING_CASH, rentOf, buy, canBuild, build, pay, declareBankrupt,
-  bailOut, resolveLanding, declineBuy, executeTrade, nextTurn, cur, nextRentOf, sellProperty, sellValue,
+  createGame, STARTING_CASH, rentOf, buy, canBuild, build, pay, surrender, drawCard,
+  resolveLanding, declineBuy, executeTrade, nextTurn, cur, nextRentOf, sellProperty, sellValue,
 } from "./engine";
 import { botAcceptsTrade, botWantsBuy, botDevelop, botSellHouses } from "./bots";
 
@@ -99,30 +99,44 @@ describe("building", () => {
     expect(s.props[27].owner).toBe(-1);
     expect(s.log[0]).toContain("باع شركة المية للبنك");
   });
-  it("selling a developed city refunds half the houses too and clears debt", () => {
+  it("selling a developed city refunds half the houses too and clears negative balance", () => {
     const s = mk();
     buy(s, 0, 6); buy(s, 0, 7); buy(s, 0, 9);
     build(s, 0, 9); // house $50
     expect(sellValue(s, 9)).toBe(60 + 25);
-    s.players[0].cash = -10; s.phase = "debt";
+    s.players[0].cash = -10;
     expect(sellProperty(s, 0, 9)).toBe(true);
     expect(s.props[9]).toEqual({ owner: -1, houses: 0 });
-    expect(s.players[0].cash).toBe(75);
-    expect(s.phase).toBe("end");
+    expect(s.players[0].cash).toBe(75); // رجع موجب بالبيع
   });
 });
 
-describe("debt, bailout, bankruptcy", () => {
-  it("paying beyond cash enters debt; bailout rescues", () => {
+describe("negative balance, no bankruptcy card", () => {
+  it("paying beyond cash goes negative, no phase change, still alive", () => {
     const s = mk();
     s.players[1].cash = 30;
     pay(s, 1, 100, 0, "إيجار");
-    expect(s.phase).toBe("debt");
-    expect(bailOut(s, 0, 1)).toBe(true);
-    expect(s.players[1].cash).toBe(50);
-    expect(s.phase).toBe("end"); // بعد الإنقاذ يروح لمرحلة إنهاء اللعب
+    expect(s.players[1].cash).toBe(-70);
+    expect(s.players[1].alive).toBe(true);
+    expect(s.phase).toBe("roll"); // مفيش مرحلة دين ولا كارت إفلاس
+    expect(s.log[0]).toContain("بالسالب");
   });
-  it("bot sells houses to cover debt instead of mortgage", () => {
+  it("loan via normal deal brings negative player back positive", () => {
+    const s = mk();
+    s.players[1].cash = -70;
+    // سلفة: فلوس من غير مقابل
+    expect(executeTrade(s, { from: 0, to: 1, giveCash: 120, getCash: 0, giveProps: [], getProps: [] })).toBe(true);
+    expect(s.players[1].cash).toBe(50);
+  });
+  it("negative player sells his land to another player in a deal to recover", () => {
+    const s = mk();
+    buy(s, 1, 9); // القاهرة
+    s.players[1].cash = -70;
+    expect(executeTrade(s, { from: 1, to: 0, giveCash: 0, getCash: 150, giveProps: [9], getProps: [] })).toBe(true);
+    expect(s.props[9].owner).toBe(0);
+    expect(s.players[1].cash).toBe(80);
+  });
+  it("bot sells houses then properties to get back positive", () => {
     const s = mk();
     buy(s, 1, 6); buy(s, 1, 7); buy(s, 1, 9);
     build(s, 1, 9); build(s, 1, 6);
@@ -130,19 +144,58 @@ describe("debt, bailout, bankruptcy", () => {
     botSellHouses(s, 1);
     expect(s.players[1].cash).toBeGreaterThanOrEqual(0);
   });
-  it("bankruptcy transfers properties to creditor and last standing wins", () => {
+  it("surrender is voluntary, transfers properties to creditor, last standing wins", () => {
     const s = mk();
     buy(s, 1, 9);
     s.players[1].cash = 10;
     pay(s, 1, 100, 0, "إيجار");
-    declareBankrupt(s, 1);
+    expect(s.players[1].alive).toBe(true); // مبيطلعش لوحده
+    surrender(s, 1);
     expect(s.players[1].alive).toBe(false);
     expect(s.props[9].owner).toBe(0);
     s.players[2].cash = 0;
     pay(s, 2, 50, 0, "إيجار");
-    declareBankrupt(s, 2);
+    surrender(s, 2);
     expect(s.phase).toBe("over");
     expect(s.winner).toBe(0);
+  });
+});
+
+describe("card movement and start money", () => {
+  // SURPRISE deck order: 0 cash150, 1 cash-60, 2 Cairo(9), 3 back3, 4 CairoAirport(5), 5 prison, 6 start(0)
+  const pick = (idx: number) => () => (idx + 0.5) / 7;
+  it("card from China to Cairo wraps past start and pays $200", () => {
+    const s = mk();
+    s.players[0].pos = 23; // بكين، الصين
+    const before = s.players[0].cash;
+    drawCard(s, 0, "surprise", pick(2)); // روح القاهرة
+    expect(s.players[0].pos).toBe(9);
+    expect(s.players[0].cash).toBe(before + 200);
+  });
+  it("card forward without wrapping pays nothing", () => {
+    const s = mk();
+    s.players[0].pos = 8; // مفاجأة قبل القاهرة
+    const before = s.players[0].cash;
+    drawCard(s, 0, "surprise", pick(2));
+    expect(s.players[0].pos).toBe(9);
+    expect(s.players[0].cash).toBe(before);
+  });
+  it("card landing exactly on start pays $300", () => {
+    const s = mk();
+    s.players[0].pos = 36;
+    const before = s.players[0].cash;
+    drawCard(s, 0, "surprise", pick(6)); // روح البداية
+    expect(s.players[0].pos).toBe(0);
+    expect(s.players[0].cash).toBe(before + 300);
+  });
+  it("prison card pays no start money", () => {
+    const s = mk();
+    s.players[0].pos = 36;
+    const before = s.players[0].cash;
+    drawCard(s, 0, "surprise", pick(5)); // روح السجن
+    expect(s.players[0].pos).toBe(10);
+    expect(s.players[0].prison).toBe(2);
+    expect(s.players[0].cash).toBe(before);
   });
 });
 
@@ -193,10 +246,9 @@ describe("full bot game simulation", () => {
         if (botWantsBuy(s, p.id, p.pos)) buy(s, p.id, p.pos);
         else declineBuy(s, p.id);
       }
-      if (s.phase === "debt") {
+      if (p.cash < 0) {
         botSellHouses(s, p.id);
-        if (p.cash < 0) declareBankrupt(s, p.id);
-        else s.phase = "roll";
+        if (p.cash < 0) surrender(s, p.id);
       }
       if (p.alive) botDevelop(s, p.id);
       if ((s.phase as string) !== "over") nextTurn(s);
@@ -226,15 +278,14 @@ describe("full bot game simulation", () => {
     expect(s.props[27].owner).toBe(-1);
     expect(s.log[0]).toContain("باع شركة المية للبنك");
   });
-  it("selling a developed city refunds half the houses too and clears debt", () => {
+  it("selling a developed city refunds half the houses too and clears negative balance", () => {
     const s = mk();
     buy(s, 0, 6); buy(s, 0, 7); buy(s, 0, 9);
     build(s, 0, 9); // house $50
     expect(sellValue(s, 9)).toBe(60 + 25);
-    s.players[0].cash = -10; s.phase = "debt";
+    s.players[0].cash = -10;
     expect(sellProperty(s, 0, 9)).toBe(true);
     expect(s.props[9]).toEqual({ owner: -1, houses: 0 });
-    expect(s.players[0].cash).toBe(75);
-    expect(s.phase).toBe("end");
+    expect(s.players[0].cash).toBe(75); // رجع موجب بالبيع
   });
 });
