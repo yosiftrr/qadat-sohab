@@ -10,7 +10,7 @@ describe("عنوان السيرفر", () => {
     // في بيئة الاختبار مفيش localhost، فالافتراضي هو الـ placeholder
     // واللعبة لازم تقول إنه لسه متظبطش بدل ما تعلّق في الاتصال.
     // لما يتحط العنوان النهائي في config.ts حدّث الاختبار ده معاه.
-    expect(SERVER_URL).toBe("wss://qadat-sohab.YOUR-SUBDOMAIN.workers.dev");
+    expect(SERVER_URL).toBe("wss://qadat-sohab.tameryoussef051.workers.dev");
     expect(SERVER_CONFIGURED).toBe(false);
   });
 });

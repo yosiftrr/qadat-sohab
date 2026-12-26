@@ -8,7 +8,7 @@ export const GAME_TAGLINE = "اشتري مدن · ازرع علمك · فلّس 
 // placeholder اللي تحت (أو حط VITE_SERVER_URL وقت البيلد).
 // التطوير المحلي: لو الصفحة شغالة من localhost بنتصل بسيرفر محلي على 8787
 // (شغّله بـ npx wrangler dev جوه مجلد cloudflare/) إلا لو VITE_SERVER_URL محطوط.
-const PLACEHOLDER_SERVER_URL = "wss://qadat-sohab.YOUR-SUBDOMAIN.workers.dev";
+const PLACEHOLDER_SERVER_URL = "wss://qadat-sohab.tameryoussef051.workers.dev";
 const envUrl = import.meta.env.VITE_SERVER_URL as string | undefined;
 const isLocal = typeof location !== "undefined"
   && (location.hostname === "localhost" || location.hostname === "127.0.0.1");
