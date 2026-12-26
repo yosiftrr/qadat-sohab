@@ -46,10 +46,20 @@ h1{font-size:34px}
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:18px;text-align:center;overflow:auto}
 .centre h2{font-size:clamp(26px,4.5vw,50px)}
 .centre p{color:var(--sub);font-size:14px}
-.dice{display:flex;gap:16px;direction:ltr}
-.die{width:74px;height:74px;background:#fff;border-radius:16px;display:grid;grid-template-columns:repeat(3,1fr);
-  grid-template-rows:repeat(3,1fr);padding:11px;box-shadow:0 10px 24px rgba(0,0,0,.4)}
-.pip{width:14px;height:14px;border-radius:50%;background:#14213D;place-self:center;opacity:0}
+.dice{display:flex;gap:26px;direction:ltr;padding:14px 0 6px}
+.dieScene{--die:62px;width:var(--die);height:var(--die);perspective:520px}
+.dieCube{position:relative;width:100%;height:100%;transform-style:preserve-3d;will-change:transform}
+.dieFace{position:absolute;inset:0;background:linear-gradient(145deg,#ffffff,#dfe8e4);border:1px solid #b9c8c2;
+  border-radius:14px;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);
+  padding:11px;backface-visibility:hidden;box-shadow:inset 0 0 14px rgba(20,33,61,.14)}
+.dieFace.f-front{transform:translateZ(calc(var(--die)/2))}
+.dieFace.f-back{transform:rotateY(180deg) translateZ(calc(var(--die)/2))}
+.dieFace.f-right{transform:rotateY(90deg) translateZ(calc(var(--die)/2))}
+.dieFace.f-left{transform:rotateY(-90deg) translateZ(calc(var(--die)/2))}
+.dieFace.f-top{transform:rotateX(90deg) translateZ(calc(var(--die)/2))}
+.dieFace.f-bottom{transform:rotateX(-90deg) translateZ(calc(var(--die)/2))}
+.pip{width:12px;height:12px;border-radius:50%;background:#14213D;place-self:center;opacity:0;
+  box-shadow:inset 0 2px 3px rgba(0,0,0,.45)}
 .pip.on{opacity:1}
 .turnLabel{font-weight:700;color:var(--amber);min-height:20px}
 .rollBtn{background:var(--mint);color:#06231A;border:0;border-radius:999px;padding:15px 40px;
@@ -67,7 +77,7 @@ h1{font-size:34px}
 .log div{color:var(--sub);padding:2px 0}
 .log div:first-child{color:var(--ink);font-weight:700}
 .token{position:absolute;width:26px;height:26px;border-radius:50%;border:3px solid #fff;z-index:5;
-  transform:translate(-50%,-50%);transition:left .25s ease,top .25s ease;box-shadow:0 6px 14px rgba(0,0,0,.5);
+  transform:translate(-50%,-50%);box-shadow:0 6px 14px rgba(0,0,0,.5);
   display:flex;align-items:center;justify-content:center;gap:3px;pointer-events:none}
 .token i{width:4px;height:5px;border-radius:50%;background:#fff;display:block}
 aside{display:flex;flex-direction:column;gap:14px}
@@ -170,7 +180,7 @@ button:active{transform:scale(.96)}
 .toast{position:fixed;bottom:22px;inset-inline:0;margin-inline:auto;width:fit-content;max-width:92vw;
   background:var(--panel2);border:1px solid var(--amber);color:var(--ink);border-radius:999px;
   padding:12px 24px;font-weight:700;z-index:60;box-shadow:0 16px 40px rgba(0,0,0,.45)}
-.die{will-change:transform}
+
 .token{will-change:transform,left,top}
 .card{will-change:transform}
 
@@ -200,7 +210,7 @@ button:active{transform:scale(.96)}
   .centre h2{font-size:24px}
   .centre p{font-size:12px}
   .dice{gap:10px}
-  .die{width:52px;height:52px;border-radius:12px;padding:8px;box-shadow:0 6px 14px rgba(0,0,0,.35)}
+  .dieScene{--die:46px}.dieFace{padding:7px;border-radius:10px}
   .pip{width:10px;height:10px}
   .rollBtn{padding:12px 30px;font-size:17px;min-height:48px}
   .ghostBtn{padding:9px 18px}
@@ -292,8 +302,9 @@ button:active{transform:scale(.96)}
 .centre{gap:8px;padding:12px;justify-content:center;overflow:hidden}
 .centre h2{font-size:clamp(24px,3vw,36px);line-height:1.1}
 .centre p{display:none}
-.die{width:60px;height:60px;border-radius:14px;padding:9px}
-.pip{width:11px;height:11px}
+@media(min-width:641px){.dieScene{--die:56px}}
+.dieFace{padding:9px;border-radius:12px}
+.pip{width:10px;height:10px}
 .log{font-size:13px;padding:8px 14px}
 .timerRow{min-height:22px}
 .centreBtn{flex:none;position:relative;z-index:2}
@@ -304,7 +315,6 @@ button:active{transform:scale(.96)}
   .ownerBar{height:12px;font-size:9px}
   .centre{gap:6px;padding:8px}
   .centre h2{font-size:21px}
-  .die{width:46px;height:46px;padding:7px;border-radius:11px}
   .pip{width:9px;height:9px}
   .log{display:none}
   .colorKeyItem{padding:5px 11px;font-size:13px}

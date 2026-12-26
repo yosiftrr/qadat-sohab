@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
 import Peer, { type DataConnection } from "peerjs";
 import { GAME_NAME, GAME_TAGLINE } from "./config";
@@ -39,31 +39,57 @@ function myClientKey() {
   return k;
 }
 
-// نرد حقيقي بالنقط: بيلف وينط ويستقر على الرقم، عند الهوست والضيوف
+// نرد 3D حقيقي: مكعب بست وشوش، بيترمي ويلف ويستقر والوش الصح قدام
+// الوشوش: قدام 1، ورا 6، يمين 3، شمال 4، فوق 2، تحت 5 (المقابلين مجموعهم 7)
+const DIE_FACES: { n: number; cls: string }[] = [
+  { n: 1, cls: "f-front" }, { n: 6, cls: "f-back" },
+  { n: 3, cls: "f-right" }, { n: 4, cls: "f-left" },
+  { n: 2, cls: "f-top" }, { n: 5, cls: "f-bottom" },
+];
+// دوران الاستقرار اللي بيجيب كل رقم قدام
+const DIE_SETTLE: Record<number, { x: number; y: number }> = {
+  1: { x: 0, y: 0 }, 2: { x: -90, y: 0 }, 3: { x: 0, y: -90 },
+  4: { x: 0, y: 90 }, 5: { x: 90, y: 0 }, 6: { x: 0, y: 180 },
+};
 function DicePair({ dice, seq }: { dice: [number, number]; seq: number }) {
-  const [faces, setFaces] = useState<[number, number]>(dice);
-  const ref = useRef<HTMLDivElement>(null);
+  const cubeRefs = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
+  const rot = useRef([{ x: 0, y: 0 }, { x: 0, y: 0 }]);
+  const first = useRef(true);
   useEffect(() => {
-    if (seq === 0) { setFaces(dice); return; }
-    if (reducedMotion()) { setFaces(dice); return; }
-    const iv = setInterval(() => {
-      setFaces([1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)]);
-    }, 70);
-    const els = ref.current?.querySelectorAll(".die");
-    if (els?.length) {
-      gsap.timeline()
-        .to(els, { y: -26, rotation: () => gsap.utils.random(-140, 140), scale: 1.1, duration: 0.2, stagger: 0.05, ease: "power2.out" })
-        .to(els, { y: 0, rotation: 0, scale: 1, duration: 0.26, stagger: 0.05, ease: "bounce.out" });
-    }
-    const done = setTimeout(() => { clearInterval(iv); setFaces(dice); }, 420);
-    return () => { clearInterval(iv); clearTimeout(done); };
+    dice.forEach((n, d) => {
+      const el = cubeRefs[d].current; if (!el) return;
+      const s = DIE_SETTLE[n];
+      if (first.current || seq === 0 || reducedMotion()) {
+        rot.current[d] = { ...s };
+        gsap.set(el, { rotationX: s.x, rotationY: s.y, y: 0 });
+        return;
+      }
+      // نكمل من الدوران الحالي ونزود لفات كاملة عشان يستقر على الوش الصح
+      const cur = rot.current[d];
+      const toX = cur.x + (((s.x - cur.x) % 360) + 360) % 360 + 720 + d * 360;
+      const toY = cur.y + (((s.y - cur.y) % 360) + 360) % 360 + 720 + (1 - d) * 360;
+      rot.current[d] = { x: toX, y: toY };
+      const tl = gsap.timeline({ delay: d * 0.09 });
+      tl.fromTo(el, { y: 0 }, { y: -52, duration: 0.34, ease: "power2.out" }, 0)
+        .to(el, { y: 0, duration: 0.5, ease: "bounce.out" }, 0.34)
+        .to(el, { rotationX: toX, rotationY: toY, duration: 0.84, ease: "power3.out" }, 0);
+    });
+    first.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seq]);
   return (
-    <div className="dice" ref={ref}>
-      {faces.map((n, d) => (
-        <div className="die" key={d}>
-          {Array.from({ length: 9 }, (_, k) => <div key={k} className={`pip ${PIPS[n].includes(k) ? "on" : ""}`} />)}
+    <div className="dice">
+      {dice.map((_, d) => (
+        <div className="dieScene" key={d}>
+          <div className="dieCube" ref={cubeRefs[d]}>
+            {DIE_FACES.map((f) => (
+              <div key={f.n} className={`dieFace ${f.cls}`}>
+                {Array.from({ length: 9 }, (_, k) => (
+                  <div key={k} className={`pip ${PIPS[f.n].includes(k) ? "on" : ""}`} />
+                ))}
+              </div>
+            ))}
+          </div>
         </div>
       ))}
     </div>
@@ -280,18 +306,45 @@ export default function App() {
   // الكارت يفتح على خانة الوقوف عند الكل
   useEffect(() => { if (snap) setSelected(snap.focusTile); }, [snap?.focusTile]); // eslint-disable-line
 
-  // نطة القطعة عند كل خانة + نبض زرار النرد لما يبقى دوري
+  // القطعة تنساب على طول لمكانها الجديد في حركة واحدة ناعمة على مسار البورد
   const posKey = snap?.game?.players.map((p) => p.pos).join(",");
   const prevPos = useRef<number[]>([]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const players = snap?.game?.players ?? [];
     players.forEach((p, k) => {
-      if (prevPos.current[k] !== undefined && prevPos.current[k] !== p.pos && !reducedMotion()) {
-        const el = document.getElementById(`token-${p.id}`);
-        if (el) gsap.timeline()
-          .to(el, { y: -18, scale: 1.18, duration: 0.12, ease: "power2.out" })
-          .to(el, { y: 0, scale: 1, duration: 0.16, ease: "bounce.out" });
-      }
+      const from = prevPos.current[k];
+      if (from === undefined || from === p.pos || reducedMotion()) return;
+      const el = document.getElementById(`token-${p.id}`);
+      if (!el) return;
+      const off = [[-13, -13], [13, -13], [-13, 13], [13, 13]][k % 4];
+      const pt = (pos: number) => {
+        const [c, r] = tileRC(pos);
+        return { x: (c + 0.5) / 11 * 100, y: (r + 0.5) / 11 * 100 };
+      };
+      const dist = (p.pos - from + 40) % 40;
+      const path = dist > 0 && dist <= 12
+        ? Array.from({ length: dist + 1 }, (_, i) => pt((from + i) % 40))
+        : [pt(from), pt(p.pos)];
+      const segLens = path.slice(1).map((q, i) => Math.hypot(q.x - path[i].x, q.y - path[i].y));
+      const total = segLens.reduce((s, v) => s + v, 0) || 1;
+      const dur = Math.min(0.95, 0.45 + dist * 0.045);
+      const state = { t: 0 };
+      gsap.killTweensOf(el);
+      gsap.to(state, {
+        t: 1, duration: dur, ease: "power2.inOut",
+        onUpdate: () => {
+          let d = state.t * total, i = 0;
+          while (i < segLens.length - 1 && d > segLens[i]) { d -= segLens[i]; i++; }
+          const f = segLens[i] ? d / segLens[i] : 0;
+          const x = path[i].x + (path[i + 1].x - path[i].x) * f;
+          const y = path[i].y + (path[i + 1].y - path[i].y) * f;
+          el.style.left = `calc(${x}% + ${off[0]}px)`;
+          el.style.top = `calc(${y}% + ${off[1]}px)`;
+          const lift = Math.sin(state.t * Math.PI);
+          el.style.transform = `translate(-50%,-50%) translateY(${-10 * lift}px) scale(${1 + 0.15 * lift})`;
+        },
+        onComplete: () => { el.style.transform = ""; },
+      });
     });
     prevPos.current = players.map((p) => p.pos);
   }, [posKey]); // eslint-disable-line
@@ -530,7 +583,7 @@ export default function App() {
     h.diceSeq++;
     h.game = g;
     broadcast(); // النرد بيتلف عند الكل
-    await sleep(450);
+    await sleep(880);
     g = clone(h.game!);
     const pl = cur(g);
     log(g, `${pl.name} رمى ${d1}+${d2}=${d1 + d2}${d1 === d2 ? " (دبل)" : ""}`);
@@ -553,14 +606,9 @@ export default function App() {
     } else g.doubles = 0;
     h.pendingDouble = d1 === d2;
     const from = pl.pos, steps = d1 + d2;
-    h.game = g; broadcast();
-    // القطعة بتنط خانة خانة عند الكل
-    for (let k = 1; k <= steps; k++) {
-      const gg = clone(h.game!);
-      cur(gg).pos = (from + k) % 40;
-      h.game = gg; broadcast();
-      await sleep(150);
-    }
+    pl.pos = (from + steps) % 40;
+    h.game = g; broadcast(); // القطعة تنساب عند الكل في حركة واحدة
+    await sleep(Math.min(950, 450 + steps * 45));
     g = clone(h.game!);
     const pp = cur(g);
     const raw = from + steps;
