@@ -988,8 +988,10 @@ export default function App() {
                   onClick={() => dispatch({ kind: "start" })}>
                   ابدأ اللعبة ({connected.length}/{room.capacity})
                 </button>
-                {connected.length < 2 &&
+                {connected.length < 2 && !room.botsEnabled &&
                   <p className="note">اللعبة مش هتبدأ غير لما صاحبك يدخل بالكود وتكونوا اتنين على الأقل.</p>}
+                {connected.length < 2 && room.botsEnabled &&
+                  <p className="note">تقدر تبدأ دلوقتي لوحدك والبوت هيكمل الكرسي، أو تستنى صاحبك يدخل.</p>}
               </>
             ) : (
               <p className="waitingNote">مستنيين الأدمن يبدأ اللعبة...</p>

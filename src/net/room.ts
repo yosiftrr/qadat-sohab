@@ -69,11 +69,12 @@ export function setConnected(room: RoomState, key: string, connected: boolean) {
 
 export const connectedHumans = (room: RoomState) => room.members.filter((m) => m.connected);
 
-// الأدمن بس اللي يبدأ، ولازم يكونوا اتنين على الأقل متصلين.
-// البوتس (لو مفعلة) بتكمل الكراسي الفاضية عند البدء بس، ومفيش بوتس لوحده أبدًا.
+// الأدمن بس اللي يبدأ. من غير بوتس لازم يكونوا اتنين على الأقل،
+// ولو البوتس مفعلة يقدر يبدأ لوحده على طول والبوتس تكمل الكراسي.
 export function canStart(room: RoomState, byKey: string): boolean {
   const me = room.members.find((m) => m.key === byKey);
-  return room.phase === "waiting" && !!me?.admin && connectedHumans(room).length >= 2;
+  const humans = connectedHumans(room).length;
+  return room.phase === "waiting" && !!me?.admin && (room.botsEnabled ? humans >= 1 : humans >= 2);
 }
 
 export function startSeats(room: RoomState, botNames: string[]): { name: string; bot: boolean; key: string }[] {

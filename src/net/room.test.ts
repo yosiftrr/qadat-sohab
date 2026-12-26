@@ -17,9 +17,9 @@ describe("room code", () => {
 });
 
 describe("waiting room", () => {
-  it("admin alone cannot start, even with bots enabled", () => {
-    const room = createRoom("ABC123", 4, true, admin);
-    expect(canStart(room, admin.key)).toBe(false);
+  it("admin alone can start right away when bots are enabled, but not without bots", () => {
+    expect(canStart(createRoom("ABC123", 4, true, admin), admin.key)).toBe(true);
+    expect(canStart(createRoom("ABC123", 4, false, admin), admin.key)).toBe(false);
   });
   it("starts only by admin once at least 2 are in", () => {
     const room = createRoom("ABC123", 3, false, admin);
